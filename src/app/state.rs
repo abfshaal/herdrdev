@@ -798,6 +798,14 @@ pub(crate) enum NavigatorStateFilter {
     Done,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum NavigatorScope {
+    #[default]
+    All,
+    Workspaces,
+    Agents,
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NavigatorState {
     pub query: String,
@@ -805,6 +813,7 @@ pub(crate) struct NavigatorState {
     pub scroll: usize,
     pub search_focused: bool,
     pub state_filter: Option<NavigatorStateFilter>,
+    pub scope: NavigatorScope,
     pub expanded_workspaces: std::collections::HashSet<String>,
 }
 

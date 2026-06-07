@@ -102,6 +102,8 @@ pub(super) fn keybind_help_groups(app: &AppState) -> Vec<HelpGroup> {
 
     let workspace_tab = vec![
         help_entry(keybind_label(&kb.workspace_picker), "workspace navigation"),
+        help_entry(keybind_label(&kb.space_picker), "space picker"),
+        help_entry(keybind_label(&kb.agent_picker), "agent picker"),
         help_entry(keybind_label(&kb.goto), "session navigator"),
         help_entry(keybind_label(&kb.new_workspace), "new workspace"),
         help_entry(keybind_label(&kb.new_worktree), "new worktree"),

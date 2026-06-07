@@ -12,8 +12,8 @@ use crate::workspace::WorkspaceGitStatus;
 use unicode_width::UnicodeWidthChar;
 
 use super::state::{
-    text_matches_query, AppState, Mode, NavigatorRow, NavigatorStateFilter, NavigatorTarget,
-    PaneFocusTarget, ToastKind, ToastNotification, ToastTarget, ViewLayout,
+    text_matches_query, AppState, Mode, NavigatorRow, NavigatorScope, NavigatorStateFilter,
+    NavigatorTarget, PaneFocusTarget, ToastKind, ToastNotification, ToastTarget, ViewLayout,
 };
 
 fn is_background_completion_transition(prev_state: AgentState, new_state: AgentState) -> bool {
@@ -212,14 +212,40 @@ impl AppState {
         &mut self,
         terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
     ) {
+        self.open_scoped_navigator_from(terminal_runtimes, NavigatorScope::All, false);
+    }
+
+    pub(crate) fn open_space_picker_from(
+        &mut self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+    ) {
+        self.open_scoped_navigator_from(terminal_runtimes, NavigatorScope::Workspaces, true);
+    }
+
+    pub(crate) fn open_agent_picker_from(
+        &mut self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+    ) {
+        self.open_scoped_navigator_from(terminal_runtimes, NavigatorScope::Agents, true);
+    }
+
+    fn open_scoped_navigator_from(
+        &mut self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+        scope: NavigatorScope,
+        search_focused: bool,
+    ) {
         self.navigator.query.clear();
-        self.navigator.search_focused = false;
+        self.navigator.search_focused = search_focused;
         self.navigator.state_filter = None;
+        self.navigator.scope = scope;
         self.navigator.scroll = 0;
         self.navigator.expanded_workspaces.clear();
 
-        for ws in &self.workspaces {
-            self.navigator.expanded_workspaces.insert(ws.id.clone());
+        if scope == NavigatorScope::All {
+            for ws in &self.workspaces {
+                self.navigator.expanded_workspaces.insert(ws.id.clone());
+            }
         }
 
         self.mode = Mode::Navigator;
@@ -241,44 +267,124 @@ impl AppState {
     ) -> Vec<NavigatorRow> {
         let query = self.navigator.query.trim().to_lowercase();
         let query_kind = navigator_query_kind(&query, self.navigator.state_filter);
+        match self.navigator.scope {
+            NavigatorScope::All => self.navigator_all_rows(terminal_runtimes, query_kind, &query),
+            NavigatorScope::Workspaces => {
+                self.navigator_workspace_rows(terminal_runtimes, query_kind, &query)
+            }
+            NavigatorScope::Agents => {
+                self.navigator_agent_rows(terminal_runtimes, query_kind, &query)
+            }
+        }
+    }
+
+    fn navigator_all_rows(
+        &self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+        query_kind: NavigatorQueryKind,
+        query: &str,
+    ) -> Vec<NavigatorRow> {
         let mut rows = Vec::new();
         for (ws_idx, ws) in self.workspaces.iter().enumerate() {
-            let workspace_label = ws.display_name_from(&self.terminals, terminal_runtimes);
-            let activity = workspace_activity_summary(ws, &self.terminals);
-            let workspace_search_text = format!("{workspace_label} {activity}").to_lowercase();
-            let workspace_matches = match query_kind {
-                NavigatorQueryKind::Empty => true,
-                NavigatorQueryKind::State(filter) => {
-                    let (state, seen) = ws.aggregate_state(&self.terminals);
-                    navigator_state_filter_matches(filter, state, seen)
-                }
-                NavigatorQueryKind::Text => navigator_matches(&query, &workspace_search_text),
+            let Some(workspace_row) = self.navigator_workspace_row(terminal_runtimes, ws_idx)
+            else {
+                continue;
             };
-
-            let child_rows = self.navigator_child_rows(ws_idx, query_kind, &query);
+            let workspace_matches = navigator_row_matches(&workspace_row, query_kind, query);
+            let child_rows = self.navigator_child_rows(ws_idx, query_kind, query);
             if !workspace_matches && child_rows.is_empty() {
                 continue;
             }
 
             let expanded = !matches!(query_kind, NavigatorQueryKind::Empty)
                 || self.navigator.expanded_workspaces.contains(&ws.id);
-            let (state, seen) = ws.aggregate_state(&self.terminals);
-            let pane_count = ws.tabs.iter().map(|tab| tab.panes.len()).sum::<usize>();
             rows.push(NavigatorRow {
-                target: NavigatorTarget::Workspace { ws_idx },
-                depth: 0,
-                label: format!("{workspace_label} ({pane_count})"),
-                meta: activity,
-                status: state,
-                seen,
-                is_current: self.active == Some(ws_idx),
-                is_workspace: true,
-                is_tab: false,
                 expanded,
-                search_text: workspace_search_text,
+                ..workspace_row
             });
             if expanded {
                 rows.extend(child_rows);
+            }
+        }
+        rows
+    }
+
+    fn navigator_workspace_rows(
+        &self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+        query_kind: NavigatorQueryKind,
+        query: &str,
+    ) -> Vec<NavigatorRow> {
+        self.workspaces
+            .iter()
+            .enumerate()
+            .filter_map(|(ws_idx, _)| self.navigator_workspace_row(terminal_runtimes, ws_idx))
+            .filter(|row| navigator_row_matches(row, query_kind, query))
+            .collect()
+    }
+
+    fn navigator_workspace_row(
+        &self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+        ws_idx: usize,
+    ) -> Option<NavigatorRow> {
+        let ws = self.workspaces.get(ws_idx)?;
+        let workspace_label = ws.display_name_from(&self.terminals, terminal_runtimes);
+        let activity = workspace_activity_summary(ws, &self.terminals);
+        let workspace_search_text = format!("{workspace_label} {activity}").to_lowercase();
+        let (state, seen) = ws.aggregate_state(&self.terminals);
+        let pane_count = ws.tabs.iter().map(|tab| tab.panes.len()).sum::<usize>();
+        Some(NavigatorRow {
+            target: NavigatorTarget::Workspace { ws_idx },
+            depth: 0,
+            label: format!("{workspace_label} ({pane_count})"),
+            meta: activity,
+            status: state,
+            seen,
+            is_current: self.active == Some(ws_idx),
+            is_workspace: true,
+            is_tab: false,
+            expanded: true,
+            search_text: workspace_search_text,
+        })
+    }
+
+    fn navigator_agent_rows(
+        &self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+        query_kind: NavigatorQueryKind,
+        query: &str,
+    ) -> Vec<NavigatorRow> {
+        let mut rows = Vec::new();
+        for (ws_idx, ws) in self.workspaces.iter().enumerate() {
+            let workspace_label = ws.display_name_from(&self.terminals, terminal_runtimes);
+            let multi_tab = ws.tabs.len() > 1;
+            for tab_idx in 0..ws.tabs.len() {
+                let tab_label = ws.tabs[tab_idx].display_name();
+                for mut row in self.navigator_pane_rows_for_tab(ws_idx, tab_idx, multi_tab) {
+                    if row.meta == "shell" {
+                        continue;
+                    }
+                    row.depth = 0;
+                    row.meta = if multi_tab {
+                        format!("{workspace_label} · {tab_label} · {}", row.meta)
+                    } else {
+                        format!("{workspace_label} · {}", row.meta)
+                    };
+                    row.search_text =
+                        format!("{} {} {}", row.search_text, workspace_label, tab_label)
+                            .to_lowercase();
+                    let matches = match query_kind {
+                        NavigatorQueryKind::Empty => true,
+                        NavigatorQueryKind::State(filter) => {
+                            navigator_state_filter_matches(filter, row.status, row.seen)
+                        }
+                        NavigatorQueryKind::Text => navigator_matches(query, &row.search_text),
+                    };
+                    if matches {
+                        rows.push(row);
+                    }
+                }
             }
         }
         rows
@@ -632,6 +738,16 @@ fn navigator_state_filter_matches(
         NavigatorStateFilter::Working => state == AgentState::Working,
         NavigatorStateFilter::Idle => state == AgentState::Idle && seen,
         NavigatorStateFilter::Done => state == AgentState::Idle && !seen,
+    }
+}
+
+fn navigator_row_matches(row: &NavigatorRow, query_kind: NavigatorQueryKind, query: &str) -> bool {
+    match query_kind {
+        NavigatorQueryKind::Empty => true,
+        NavigatorQueryKind::State(filter) => {
+            navigator_state_filter_matches(filter, row.status, row.seen)
+        }
+        NavigatorQueryKind::Text => navigator_matches(query, &row.search_text),
     }
 }
 
@@ -2859,6 +2975,65 @@ mod tests {
             row.target,
             crate::app::state::NavigatorTarget::Pane { pane_id, .. } if pane_id == agent
         ) && row.meta.contains("claude")));
+    }
+
+    #[test]
+    fn space_picker_rows_only_show_workspaces_and_search_is_focused() {
+        let mut state = app_with_workspaces(&["one", "two"]);
+        state.workspaces[1].test_add_tab(Some("tests"));
+        state.ensure_test_terminals();
+
+        state.open_space_picker_from(&crate::terminal::TerminalRuntimeRegistry::new());
+        let rows = state.navigator_rows();
+
+        assert!(state.navigator.search_focused);
+        assert!(rows.iter().all(|row| matches!(
+            row.target,
+            crate::app::state::NavigatorTarget::Workspace { .. }
+        )));
+        assert_eq!(rows.len(), 2);
+
+        state.navigator.query = "two".into();
+        let rows = state.navigator_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            rows[0].target,
+            crate::app::state::NavigatorTarget::Workspace { ws_idx: 1 }
+        ));
+    }
+
+    #[test]
+    fn agent_picker_rows_only_show_agent_panes_and_search_workspace_context() {
+        let mut state = app_with_workspaces(&["one", "two"]);
+        let shell = state.workspaces[0].tabs[0].root_pane;
+        let agent = state.workspaces[1].tabs[0].root_pane;
+        state.ensure_test_terminals();
+
+        let agent_terminal_id = state.workspaces[1].terminal_id(agent).cloned().unwrap();
+        state
+            .terminals
+            .get_mut(&agent_terminal_id)
+            .unwrap()
+            .set_detected_state(Some(Agent::Claude), AgentState::Working);
+
+        state.open_agent_picker_from(&crate::terminal::TerminalRuntimeRegistry::new());
+        let rows = state.navigator_rows();
+
+        assert!(state.navigator.search_focused);
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(
+            rows[0].target,
+            crate::app::state::NavigatorTarget::Pane { pane_id, .. } if pane_id == agent
+        ));
+        assert!(!rows.iter().any(|row| matches!(
+            row.target,
+            crate::app::state::NavigatorTarget::Pane { pane_id, .. } if pane_id == shell
+        )));
+
+        state.navigator.query = "two".into();
+        let rows = state.navigator_rows();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].meta.contains("two"));
     }
 
     #[test]

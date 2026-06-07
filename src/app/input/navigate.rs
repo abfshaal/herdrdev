@@ -485,6 +485,8 @@ pub(crate) enum NavigateAction {
     SwitchTab(usize),
     FocusAgent(usize),
     WorkspacePicker,
+    AgentPicker,
+    SpacePicker,
     PreviousWorkspace,
     NextWorkspace,
     LastWorkspace,
@@ -581,6 +583,8 @@ fn action_for_key(
         (&kb.help, NavigateAction::Help),
         (&kb.settings, NavigateAction::Settings),
         (&kb.workspace_picker, NavigateAction::WorkspacePicker),
+        (&kb.agent_picker, NavigateAction::AgentPicker),
+        (&kb.space_picker, NavigateAction::SpacePicker),
         (&kb.new_workspace, NavigateAction::NewWorkspace),
         (&kb.new_worktree, NavigateAction::NewWorktree),
         (&kb.open_worktree, NavigateAction::OpenWorktree),
@@ -727,6 +731,12 @@ pub(super) fn execute_navigate_action_in_context(
         NavigateAction::WorkspacePicker => {
             state.mobile_switcher_scroll = 0;
             state.mode = Mode::Navigate;
+        }
+        NavigateAction::AgentPicker => {
+            state.open_agent_picker_from(terminal_runtimes);
+        }
+        NavigateAction::SpacePicker => {
+            state.open_space_picker_from(terminal_runtimes);
         }
         NavigateAction::PreviousWorkspace => {
             state.previous_workspace();
@@ -1003,6 +1013,36 @@ mod tests {
         );
 
         assert_eq!(state.mode, Mode::Navigator);
+    }
+
+    #[test]
+    fn default_picker_keys_open_scoped_search_focused_navigator() {
+        let mut state = state_with_workspaces(&["test"]);
+
+        handle_navigate_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::empty()),
+        );
+
+        assert_eq!(state.mode, Mode::Navigator);
+        assert_eq!(
+            state.navigator.scope,
+            crate::app::state::NavigatorScope::Agents
+        );
+        assert!(state.navigator.search_focused);
+
+        let mut state = state_with_workspaces(&["test"]);
+        handle_navigate_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::empty()),
+        );
+
+        assert_eq!(state.mode, Mode::Navigator);
+        assert_eq!(
+            state.navigator.scope,
+            crate::app::state::NavigatorScope::Workspaces
+        );
+        assert!(state.navigator.search_focused);
     }
 
     #[test]
@@ -1596,8 +1636,8 @@ last_pane = "prefix+tab"
 
         app.handle_navigate_key(TerminalKey::new(KeyCode::Char('n'), KeyModifiers::SHIFT));
 
-        assert!(app.state.request_new_workspace);
-        assert_eq!(app.state.mode, Mode::Terminal);
+        assert_eq!(app.state.mode, Mode::RenameWorkspace);
+        assert!(app.state.creating_new_workspace);
     }
 
     #[tokio::test]
@@ -1617,8 +1657,8 @@ last_pane = "prefix+tab"
 
         app.handle_navigate_key(TerminalKey::new(KeyCode::Char('N'), KeyModifiers::empty()));
 
-        assert!(app.state.request_new_workspace);
-        assert_eq!(app.state.mode, Mode::Terminal);
+        assert_eq!(app.state.mode, Mode::RenameWorkspace);
+        assert!(app.state.creating_new_workspace);
     }
 
     #[tokio::test]
@@ -1737,7 +1777,7 @@ last_pane = "prefix+tab"
             app.state.prefix_mods,
         ))
         .await;
-        app.handle_key(TerminalKey::new(KeyCode::Char('o'), KeyModifiers::empty()))
+        app.handle_key(TerminalKey::new(KeyCode::Char('o'), KeyModifiers::SHIFT))
             .await;
 
         assert_eq!(app.state.mode, Mode::Terminal);

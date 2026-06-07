@@ -11,7 +11,9 @@ use super::{
     status::{agent_icon, state_label_color},
     widgets::{panel_contrast_fg, render_panel_shell},
 };
-use crate::app::state::{AppState, NavigatorRow, NavigatorStateFilter, NavigatorTarget};
+use crate::app::state::{
+    AppState, NavigatorRow, NavigatorScope, NavigatorStateFilter, NavigatorTarget,
+};
 use crate::terminal::TerminalRuntimeRegistry;
 
 pub(super) fn render_navigator_overlay(
@@ -47,12 +49,36 @@ fn render_search(app: &AppState, frame: &mut Frame, area: Rect) {
     } else {
         Style::default().fg(p.overlay0)
     };
-    let count = app
-        .workspaces
-        .iter()
-        .flat_map(|workspace| workspace.tabs.iter())
-        .map(|tab| tab.panes.len())
-        .sum::<usize>();
+    let (count, count_label, placeholder) = match app.navigator.scope {
+        NavigatorScope::All => (
+            app.workspaces
+                .iter()
+                .flat_map(|workspace| workspace.tabs.iter())
+                .map(|tab| tab.panes.len())
+                .sum::<usize>(),
+            "panes",
+            "search panes",
+        ),
+        NavigatorScope::Workspaces => (app.workspaces.len(), "spaces", "search spaces"),
+        NavigatorScope::Agents => (
+            app.workspaces
+                .iter()
+                .flat_map(|workspace| workspace.tabs.iter())
+                .flat_map(|tab| tab.panes.values())
+                .filter(|pane| {
+                    app.terminals
+                        .get(&pane.attached_terminal_id)
+                        .is_some_and(|terminal| {
+                            terminal.effective_display_agent().is_some()
+                                || terminal.agent_name.is_some()
+                                || terminal.effective_agent_label().is_some()
+                        })
+                })
+                .count(),
+            "agents",
+            "search agents",
+        ),
+    };
     let mut spans = vec![Span::styled(" / ", focus_style)];
     let query = app.navigator.query.trim();
     match app.navigator.state_filter {
@@ -88,15 +114,14 @@ fn render_search(app: &AppState, frame: &mut Frame, area: Rect) {
             "done",
             app,
         ),
-        None if query.is_empty() => spans.push(Span::styled(
-            "search panes",
-            Style::default().fg(p.overlay0),
-        )),
+        None if query.is_empty() => {
+            spans.push(Span::styled(placeholder, Style::default().fg(p.overlay0)))
+        }
         None => spans.push(Span::styled(query.to_string(), Style::default().fg(p.text))),
     }
     spans.push(Span::styled(
         format!(
-            "{count:>width$} panes",
+            "{count:>width$} {count_label}",
             width = area.width.saturating_sub(16) as usize
         ),
         Style::default().fg(p.overlay0),

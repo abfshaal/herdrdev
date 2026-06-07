@@ -1050,7 +1050,7 @@ mod tests {
             .any(|(key, label)| key == "prefix+k" && label.as_ref() == "focus pane up"));
         assert!(panes
             .iter()
-            .any(|(key, label)| key == "prefix+l" && label.as_ref() == "focus pane right"));
+            .any(|(key, label)| key == "unset" && label.as_ref() == "focus pane right"));
     }
 
     #[test]

@@ -138,6 +138,8 @@ The default keymap is prefix-first and avoids direct shortcuts that can steal in
 [keys]
 detach = "prefix+q"
 workspace_picker = "prefix+w"
+space_picker = "prefix+o"
+agent_picker = "prefix+a"
 goto = "prefix+g"
 new_workspace = "prefix+shift+n"
 new_worktree = "prefix+shift+g"
@@ -180,12 +182,12 @@ previous_workspace = "prefix+shift+left"
 next_workspace = "prefix+shift+right"
 last_workspace = "prefix+shift+l"
 last_pane = "prefix+tab"
-open_worktree = "prefix+shift+o"
+open_worktree = "prefix+alt+o"
 remove_worktree = "prefix+alt+d"
 next_tab = ["prefix+n", "ctrl+alt+]"]
 ```
 
-`last_tab` switches back to the last visited tab in the active workspace. `last_workspace` switches back to the last visited workspace. `last_pane` switches back to the last focused pane across workspaces and tabs and is unset by default. Pane-right focus is unset by default because the tmux-style binding `prefix+l` is reserved for `last_tab`; navigate mode still uses `l` and right arrow for pane-right movement.
+`space_picker` opens a workspace-only picker with search focused. `agent_picker` opens an agent-only picker with search focused. `last_tab` switches back to the last visited tab in the active workspace. `last_workspace` switches back to the last visited workspace. `last_pane` switches back to the last focused pane across workspaces and tabs and is unset by default. Pane-right focus is unset by default because the tmux-style binding `prefix+l` is reserved for `last_tab`; navigate mode still uses `l` and right arrow for pane-right movement.
 
 Key strings accept plain keys, modifier combinations such as `ctrl+a`, `shift+n`, `alt+1`, `cmd+k`, and special keys such as `enter`, `tab`, `esc`, `left`, `right`, `up`, and `down`. Named punctuation such as `minus`, `comma`, `ampersand`, `plus`, and `backtick` is also accepted. Plain direct printable keys such as `n` are unsafe because they intercept typing; use `prefix+n` unless you intentionally want a direct binding. The `navigate_workspace_*` and `navigate_pane_*` fields are navigate-mode-only and may use plain keys such as `j` or `k`; they must not use `prefix+`, `esc`, `enter`, `tab`, `shift+tab`, `left`, `right`, or unmodified `1` through `9`. Left and right arrows are permanent aliases for pane-left and pane-right navigation. These navigate-mode shortcuts are independent from general action bindings such as `focus_pane_down = "prefix+j"`; when both use the same key, the navigate-mode shortcut wins while navigate mode is open. Alt, Cmd/Super, and punctuation with modifiers depend on your terminal and tmux settings.
 

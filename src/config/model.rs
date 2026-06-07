@@ -257,6 +257,10 @@ pub struct KeysConfig {
     pub close_workspace: BindingConfig,
     /// Open the workspace navigation surface. Default: "prefix+w"
     pub workspace_picker: BindingConfig,
+    /// Open the agent picker with search focused. Default: "prefix+a"
+    pub agent_picker: BindingConfig,
+    /// Open the space picker with search focused. Default: "prefix+o"
+    pub space_picker: BindingConfig,
     /// Open the session navigator. Default: "prefix+g"
     pub goto: BindingConfig,
     /// Move workspace selection up in navigate mode. Default: "up".
@@ -275,7 +279,7 @@ pub struct KeysConfig {
     pub detach: BindingConfig,
     /// Reload config.toml in the running app/server. Default: "prefix+shift+r".
     pub reload_config: BindingConfig,
-    /// Focus the currently visible notification target. Default: "prefix+o".
+    /// Focus the currently visible notification target. Default: "prefix+shift+o".
     pub open_notification_target: BindingConfig,
     /// Select the previous workspace. Unset by default.
     pub previous_workspace: BindingConfig,
@@ -502,6 +506,8 @@ impl Default for KeysConfig {
             rename_workspace: BindingConfig::one("prefix+shift+w"),
             close_workspace: BindingConfig::one("prefix+shift+d"),
             workspace_picker: BindingConfig::one("prefix+w"),
+            agent_picker: BindingConfig::one("prefix+a"),
+            space_picker: BindingConfig::one("prefix+o"),
             goto: BindingConfig::one("prefix+g"),
             navigate_workspace_up: BindingConfig::one("up"),
             navigate_workspace_down: BindingConfig::one("down"),
@@ -511,7 +517,7 @@ impl Default for KeysConfig {
             navigate_pane_right: BindingConfig::one("l"),
             detach: BindingConfig::one("prefix+q"),
             reload_config: BindingConfig::one("prefix+shift+r"),
-            open_notification_target: BindingConfig::one("prefix+o"),
+            open_notification_target: BindingConfig::one("prefix+shift+o"),
             previous_workspace: BindingConfig::empty(),
             next_workspace: BindingConfig::empty(),
             last_workspace: BindingConfig::one("prefix+shift+l"),
