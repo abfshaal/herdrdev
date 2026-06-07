@@ -302,9 +302,22 @@ pub(super) fn open_rename_workspace(
     ws_idx: usize,
 ) {
     state.selected = ws_idx;
+    state.creating_new_workspace = false;
+    state.requested_new_workspace_name = None;
     state.rename_pane_target = None;
     state.name_input =
         state.workspaces[ws_idx].display_name_from(&state.terminals, terminal_runtimes);
+    state.name_input_replace_on_type = false;
+    state.mode = Mode::RenameWorkspace;
+}
+
+pub(super) fn open_new_workspace_dialog(state: &mut AppState) {
+    state.creating_new_workspace = true;
+    state.requested_new_workspace_name = None;
+    state.creating_new_tab = false;
+    state.requested_new_tab_name = None;
+    state.rename_pane_target = None;
+    state.name_input.clear();
     state.name_input_replace_on_type = false;
     state.mode = Mode::RenameWorkspace;
 }
@@ -349,6 +362,8 @@ fn next_new_tab_default_name(state: &AppState) -> String {
 }
 
 pub(super) fn open_new_tab_dialog(state: &mut AppState) {
+    state.creating_new_workspace = false;
+    state.requested_new_workspace_name = None;
     state.creating_new_tab = true;
     state.requested_new_tab_name = None;
     state.rename_pane_target = None;
@@ -421,6 +436,14 @@ pub(super) fn apply_rename_action(state: &mut AppState, action: ModalAction) {
                 state.name_input.trim().to_string()
             };
             match state.mode {
+                Mode::RenameWorkspace if state.creating_new_workspace => {
+                    state.request_new_workspace = true;
+                    state.requested_new_workspace_name = if new_name.is_empty() {
+                        None
+                    } else {
+                        Some(new_name)
+                    };
+                }
                 Mode::RenameWorkspace if !state.workspaces.is_empty() && !new_name.is_empty() => {
                     let workspace_id = state.workspaces[state.selected].id.clone();
                     state.workspaces[state.selected].set_custom_name(new_name);
@@ -471,6 +494,7 @@ pub(super) fn apply_rename_action(state: &mut AppState, action: ModalAction) {
                 }
                 _ => {}
             }
+            state.creating_new_workspace = false;
             state.creating_new_tab = false;
             state.rename_pane_target = None;
             state.name_input.clear();
@@ -482,6 +506,8 @@ pub(super) fn apply_rename_action(state: &mut AppState, action: ModalAction) {
             state.name_input_replace_on_type = false;
         }
         ModalAction::Cancel => {
+            state.creating_new_workspace = false;
+            state.requested_new_workspace_name = None;
             state.creating_new_tab = false;
             state.requested_new_tab_name = None;
             state.rename_pane_target = None;
@@ -1098,6 +1124,59 @@ mod tests {
         assert_eq!(state.mode, Mode::RenameTab);
         assert_eq!(state.name_input, "2");
         assert!(state.name_input_replace_on_type);
+    }
+
+    #[test]
+    fn cancel_new_workspace_dialog_leaves_workspace_unchanged() {
+        let mut state = state_with_workspaces(&["test"]);
+        open_new_workspace_dialog(&mut state);
+
+        handle_rename_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::empty()),
+        );
+
+        assert_eq!(state.mode, Mode::Terminal);
+        assert!(!state.creating_new_workspace);
+        assert!(!state.request_new_workspace);
+        assert!(state.requested_new_workspace_name.is_none());
+        assert_eq!(state.workspaces.len(), 1);
+    }
+
+    #[test]
+    fn saving_new_workspace_dialog_requests_creation_with_name() {
+        let mut state = state_with_workspaces(&["test"]);
+        open_new_workspace_dialog(&mut state);
+        state.name_input = "scratch".into();
+
+        handle_rename_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        );
+
+        assert_eq!(state.mode, Mode::Terminal);
+        assert!(!state.creating_new_workspace);
+        assert!(state.request_new_workspace);
+        assert_eq!(
+            state.requested_new_workspace_name.as_deref(),
+            Some("scratch")
+        );
+    }
+
+    #[test]
+    fn saving_blank_new_workspace_dialog_keeps_workspace_auto_named() {
+        let mut state = state_with_workspaces(&["test"]);
+        open_new_workspace_dialog(&mut state);
+
+        handle_rename_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::empty()),
+        );
+
+        assert_eq!(state.mode, Mode::Terminal);
+        assert!(!state.creating_new_workspace);
+        assert!(state.request_new_workspace);
+        assert!(state.requested_new_workspace_name.is_none());
     }
 
     #[test]

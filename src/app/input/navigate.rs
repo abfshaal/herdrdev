@@ -659,8 +659,7 @@ pub(super) fn execute_navigate_action_in_context(
     let previous_mode = state.mode;
     match action {
         NavigateAction::NewWorkspace => {
-            state.request_new_workspace = true;
-            leave_navigate_mode(state);
+            super::modal::open_new_workspace_dialog(state);
         }
         NavigateAction::NewWorktree => {
             if let Some(ws_idx) = workspace_action_target(state, context)
@@ -1083,7 +1082,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_new_workspace_key_requests_and_exits_navigate() {
+    fn custom_new_workspace_key_opens_name_prompt() {
         let mut state = state_with_workspaces(&["test"]);
         state.keybinds.new_workspace = crate::config::ActionKeybinds::prefix("g");
 
@@ -1092,8 +1091,9 @@ mod tests {
             KeyEvent::new(KeyCode::Char('g'), KeyModifiers::empty()),
         );
 
-        assert!(state.request_new_workspace);
-        assert_eq!(state.mode, Mode::Terminal);
+        assert!(!state.request_new_workspace);
+        assert!(state.creating_new_workspace);
+        assert_eq!(state.mode, Mode::RenameWorkspace);
     }
 
     #[test]

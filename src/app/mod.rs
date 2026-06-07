@@ -421,6 +421,8 @@ impl App {
             request_reload_config: false,
             request_client_config_reload: false,
             request_clipboard_write: None,
+            creating_new_workspace: false,
+            requested_new_workspace_name: None,
             creating_new_tab: false,
             requested_new_tab_name: None,
             rename_pane_target: None,
