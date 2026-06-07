@@ -8,7 +8,7 @@ use ratatui::{
 
 use super::scrollbar::{render_pane_scrollbar, should_show_scrollbar};
 use super::widgets::panel_contrast_fg;
-use crate::app::state::Palette;
+use crate::app::state::{copy_mode_line_jump_label_for_row, Palette};
 use crate::app::{AppState, Mode};
 use crate::layout::PaneInfo;
 use crate::terminal::{TerminalRuntime, TerminalRuntimeRegistry};
@@ -314,7 +314,54 @@ pub(super) fn render_panes(
                 &app.palette,
                 app.host_terminal_theme,
             );
+            render_copy_mode_line_jump_labels(app, frame, info);
             render_copy_mode_cursor(app, frame, info);
+        }
+    }
+}
+
+fn render_copy_mode_line_jump_labels(app: &AppState, frame: &mut Frame, info: &PaneInfo) {
+    if app.mode != Mode::Copy {
+        return;
+    }
+    let Some(copy_mode) = app.copy_mode else {
+        return;
+    };
+    let Some(line_jump) = copy_mode.line_jump else {
+        return;
+    };
+    if copy_mode.pane_id != info.id || info.inner_rect.width == 0 {
+        return;
+    }
+
+    let style = Style::default()
+        .fg(panel_contrast_fg(&app.palette))
+        .bg(app.palette.accent)
+        .add_modifier(Modifier::BOLD);
+    let x = info.inner_rect.x;
+    for row in 0..info.inner_rect.height {
+        let Some(label) = copy_mode_line_jump_label_for_row(row, info.inner_rect.height) else {
+            break;
+        };
+        let y = info.inner_rect.y + row;
+        match line_jump.prefix {
+            Some(prefix) if label.len == 2 && label.chars[0] == prefix => {
+                let cell = &mut frame.buffer_mut()[(x, y)];
+                cell.set_char(label.chars[1]);
+                cell.set_style(style);
+            }
+            Some(_) => {}
+            None => {
+                for (offset, ch) in label.chars.iter().take(usize::from(label.len)).enumerate() {
+                    let offset = offset.min(usize::from(u16::MAX)) as u16;
+                    if offset >= info.inner_rect.width {
+                        break;
+                    }
+                    let cell = &mut frame.buffer_mut()[(x + offset, y)];
+                    cell.set_char(*ch);
+                    cell.set_style(style);
+                }
+            }
         }
     }
 }

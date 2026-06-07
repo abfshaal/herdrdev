@@ -815,6 +815,103 @@ pub(crate) struct CopyModeState {
     pub cursor_col: u16,
     pub entry_offset_from_bottom: usize,
     pub selection: Option<CopyModeSelection>,
+    pub line_jump: Option<CopyModeLineJumpState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CopyModeLineJumpState {
+    pub prefix: Option<char>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CopyModeLineJumpLabel {
+    pub chars: [char; 2],
+    pub len: u8,
+}
+
+const COPY_MODE_LINE_JUMP_LABELS: &[char] = &[
+    'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'r', 's', 't',
+    'u', 'v', 'w', 'x', 'y', 'z',
+];
+
+pub(crate) fn copy_mode_line_jump_label_for_row(
+    row: u16,
+    row_count: u16,
+) -> Option<CopyModeLineJumpLabel> {
+    let row = usize::from(row);
+    let label_count = copy_mode_line_jump_label_count(row_count);
+    if row >= label_count {
+        return None;
+    }
+
+    let key_count = COPY_MODE_LINE_JUMP_LABELS.len();
+    let single_count = copy_mode_line_jump_single_label_count(label_count);
+    if row < single_count {
+        return Some(CopyModeLineJumpLabel {
+            chars: [COPY_MODE_LINE_JUMP_LABELS[row], '\0'],
+            len: 1,
+        });
+    }
+
+    let two_char_index = row - single_count;
+    let prefix_index = single_count + (two_char_index / key_count);
+    let suffix_index = two_char_index % key_count;
+    Some(CopyModeLineJumpLabel {
+        chars: [
+            COPY_MODE_LINE_JUMP_LABELS[prefix_index],
+            COPY_MODE_LINE_JUMP_LABELS[suffix_index],
+        ],
+        len: 2,
+    })
+}
+
+pub(crate) fn copy_mode_line_jump_single_label_count(row_count: usize) -> usize {
+    let key_count = COPY_MODE_LINE_JUMP_LABELS.len();
+    let row_count = row_count.min(key_count * key_count);
+    if row_count <= key_count {
+        return row_count;
+    }
+
+    for reserved_prefixes in 1..=key_count {
+        let single_count = key_count - reserved_prefixes;
+        let capacity = single_count + reserved_prefixes * key_count;
+        if row_count <= capacity {
+            return single_count;
+        }
+    }
+    0
+}
+
+pub(crate) enum CopyModeLineJumpKey {
+    Pending(char),
+    Jump(u16),
+    NoMatch,
+}
+
+pub(crate) fn copy_mode_line_jump_key_target(
+    prefix: Option<char>,
+    ch: char,
+    row_count: u16,
+) -> CopyModeLineJumpKey {
+    for row in 0..row_count {
+        let Some(label) = copy_mode_line_jump_label_for_row(row, row_count) else {
+            break;
+        };
+        match (prefix, label.len) {
+            (None, 1) if label.chars[0] == ch => return CopyModeLineJumpKey::Jump(row),
+            (None, 2) if label.chars[0] == ch => return CopyModeLineJumpKey::Pending(ch),
+            (Some(first), 2) if label.chars == [first, ch] => {
+                return CopyModeLineJumpKey::Jump(row);
+            }
+            _ => {}
+        }
+    }
+    CopyModeLineJumpKey::NoMatch
+}
+
+fn copy_mode_line_jump_label_count(row_count: u16) -> usize {
+    let key_count = COPY_MODE_LINE_JUMP_LABELS.len();
+    usize::from(row_count).min(key_count * key_count)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

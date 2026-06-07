@@ -83,6 +83,8 @@ pub(super) fn render_copy_mode_overlay(app: &AppState, frame: &mut Frame, area: 
         Span::raw(" "),
         Span::styled("h/j/k/l w/b/e { }", key),
         Span::styled(" move  ", dim),
+        Span::styled("s", key),
+        Span::styled(" jump  ", dim),
         Span::styled("v/space", key),
         Span::styled(format!(" {select}  "), dim),
         Span::styled("y/enter", key),

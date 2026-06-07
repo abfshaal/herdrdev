@@ -9,7 +9,7 @@
     ]
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "latest",
+    "@mariozechner/pi-coding-agent": "latest",
     "@types/node": "latest",
     "typebox": "latest",
     "typescript": "latest"

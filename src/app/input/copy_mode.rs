@@ -3,7 +3,10 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::{
     app::{
-        state::{CopyModeSelection, CopyModeState},
+        state::{
+            copy_mode_line_jump_key_target, CopyModeLineJumpKey, CopyModeLineJumpState,
+            CopyModeSelection, CopyModeState,
+        },
         App, AppState, Mode,
     },
     input::TerminalKey,
@@ -72,6 +75,7 @@ impl AppState {
             cursor_col: cursor.1.min(info.inner_rect.width.saturating_sub(1)),
             entry_offset_from_bottom,
             selection: None,
+            line_jump: None,
         });
         self.mode = Mode::Copy;
     }
@@ -81,6 +85,14 @@ impl AppState {
         terminal_runtimes: &TerminalRuntimeRegistry,
         key: TerminalKey,
     ) {
+        if self
+            .copy_mode
+            .is_some_and(|copy_mode| copy_mode.line_jump.is_some())
+        {
+            self.handle_copy_mode_line_jump_key(terminal_runtimes, key);
+            return;
+        }
+
         match key.code {
             KeyCode::Esc => {
                 self.exit_copy_mode(terminal_runtimes, false);
@@ -143,6 +155,7 @@ impl AppState {
             'y' => self.exit_copy_mode(terminal_runtimes, true),
             'v' | ' ' => self.begin_copy_mode_selection(terminal_runtimes),
             'V' => self.select_copy_mode_line(terminal_runtimes),
+            's' => self.enter_copy_mode_line_jump(),
             'h' => self.move_copy_cursor(terminal_runtimes, 0, -1),
             'j' => self.move_copy_cursor(terminal_runtimes, 1, 0),
             'k' => self.move_copy_cursor(terminal_runtimes, -1, 0),
@@ -224,6 +237,109 @@ impl AppState {
         ));
         copy_mode.selection = Some(CopyModeSelection::Linewise { anchor_row });
         self.copy_mode = Some(copy_mode);
+    }
+
+    fn enter_copy_mode_line_jump(&mut self) {
+        let Some(mut copy_mode) = self.copy_mode else {
+            return;
+        };
+        if self
+            .pane_info_by_id(copy_mode.pane_id)
+            .is_none_or(|info| info.inner_rect.height == 0)
+        {
+            return;
+        }
+        copy_mode.line_jump = Some(CopyModeLineJumpState { prefix: None });
+        self.copy_mode = Some(copy_mode);
+    }
+
+    fn handle_copy_mode_line_jump_key(
+        &mut self,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+        key: TerminalKey,
+    ) {
+        if key.code == KeyCode::Esc {
+            self.cancel_copy_mode_line_jump();
+            return;
+        }
+        if key.code == KeyCode::Backspace {
+            self.clear_copy_mode_line_jump_prefix();
+            return;
+        }
+
+        let Some(ch) = copy_mode_command_char(key) else {
+            return;
+        };
+        if ch == 'q' {
+            self.cancel_copy_mode_line_jump();
+            return;
+        }
+
+        let Some(copy_mode) = self.copy_mode else {
+            return;
+        };
+        let Some(info) = self.pane_info_by_id(copy_mode.pane_id) else {
+            self.exit_copy_mode(terminal_runtimes, false);
+            return;
+        };
+        let Some(line_jump) = copy_mode.line_jump else {
+            return;
+        };
+
+        match copy_mode_line_jump_key_target(line_jump.prefix, ch, info.inner_rect.height) {
+            CopyModeLineJumpKey::Jump(row) => {
+                self.jump_copy_mode_to_visible_row(terminal_runtimes, row)
+            }
+            CopyModeLineJumpKey::Pending(prefix) => self.set_copy_mode_line_jump_prefix(prefix),
+            CopyModeLineJumpKey::NoMatch => {}
+        }
+    }
+
+    fn cancel_copy_mode_line_jump(&mut self) {
+        if let Some(copy_mode) = self.copy_mode.as_mut() {
+            copy_mode.line_jump = None;
+        }
+    }
+
+    fn clear_copy_mode_line_jump_prefix(&mut self) {
+        if let Some(copy_mode) = self.copy_mode.as_mut() {
+            if let Some(line_jump) = copy_mode.line_jump.as_mut() {
+                line_jump.prefix = None;
+            }
+        }
+    }
+
+    fn set_copy_mode_line_jump_prefix(&mut self, prefix: char) {
+        if let Some(copy_mode) = self.copy_mode.as_mut() {
+            if let Some(line_jump) = copy_mode.line_jump.as_mut() {
+                line_jump.prefix = Some(prefix);
+            }
+        }
+    }
+
+    fn jump_copy_mode_to_visible_row(
+        &mut self,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+        row: u16,
+    ) {
+        let Some(mut copy_mode) = self.copy_mode else {
+            return;
+        };
+        let Some(info) = self.pane_info_by_id(copy_mode.pane_id).cloned() else {
+            self.exit_copy_mode(terminal_runtimes, false);
+            return;
+        };
+        if row >= info.inner_rect.height {
+            return;
+        }
+
+        copy_mode.cursor_row = row;
+        copy_mode.cursor_col = copy_mode
+            .cursor_col
+            .min(info.inner_rect.width.saturating_sub(1));
+        copy_mode.line_jump = None;
+        self.copy_mode = Some(copy_mode);
+        self.sync_copy_mode_selection(terminal_runtimes);
     }
 
     fn move_copy_cursor(
@@ -772,6 +888,88 @@ mod tests {
         let copy_mode = app.state.copy_mode.expect("copy mode");
         assert_eq!(app.state.mode, Mode::Copy);
         assert_eq!(copy_mode.cursor_col, 4);
+    }
+
+    #[tokio::test]
+    async fn copy_mode_s_enters_line_jump() {
+        let (mut app, _) = app_with_copy_screen(b"alpha\nbeta\ngamma\n");
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('s'), KeyModifiers::empty()));
+
+        let copy_mode = app.state.copy_mode.expect("copy mode");
+        assert_eq!(app.state.mode, Mode::Copy);
+        assert_eq!(copy_mode.line_jump.expect("line jump").prefix, None);
+    }
+
+    #[tokio::test]
+    async fn copy_mode_line_jump_label_moves_cursor_and_clears_jump() {
+        let (mut app, _) = app_with_copy_screen(b"alpha\nbeta\ngamma\n");
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('s'), KeyModifiers::empty()));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('c'), KeyModifiers::empty()));
+
+        let copy_mode = app.state.copy_mode.expect("copy mode");
+        assert_eq!(app.state.mode, Mode::Copy);
+        assert_eq!(copy_mode.cursor_row, 2);
+        assert!(copy_mode.line_jump.is_none());
+    }
+
+    #[tokio::test]
+    async fn copy_mode_line_jump_supports_two_key_labels() {
+        let (mut app, _) = app_with_copy_screen(b"alpha\nbeta\ngamma\n");
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        app.state.view.pane_infos[0].inner_rect.height = 30;
+
+        let start_row = app.state.copy_mode.expect("copy mode").cursor_row;
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('s'), KeyModifiers::empty()));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('z'), KeyModifiers::empty()));
+
+        let copy_mode = app.state.copy_mode.expect("copy mode");
+        assert_eq!(copy_mode.cursor_row, start_row);
+        assert_eq!(copy_mode.line_jump.expect("line jump").prefix, Some('z'));
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('a'), KeyModifiers::empty()));
+
+        let copy_mode = app.state.copy_mode.expect("copy mode");
+        assert_eq!(app.state.mode, Mode::Copy);
+        assert_eq!(copy_mode.cursor_row, 24);
+        assert!(copy_mode.line_jump.is_none());
+    }
+
+    #[tokio::test]
+    async fn copy_mode_q_cancels_line_jump_before_exiting_copy_mode() {
+        let (mut app, _) = app_with_copy_screen(b"alpha\nbeta\n");
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('s'), KeyModifiers::empty()));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('q'), KeyModifiers::empty()));
+
+        let copy_mode = app.state.copy_mode.expect("copy mode");
+        assert_eq!(app.state.mode, Mode::Copy);
+        assert!(copy_mode.line_jump.is_none());
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('q'), KeyModifiers::empty()));
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert!(app.state.copy_mode.is_none());
+    }
+
+    #[tokio::test]
+    async fn copy_mode_line_jump_extends_linewise_selection() {
+        let (mut app, _) = app_with_copy_screen(b"alpha\r\nbeta\r\ngamma\r\n");
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+        if let Some(copy_mode) = app.state.copy_mode.as_mut() {
+            copy_mode.cursor_row = 0;
+            copy_mode.cursor_col = 2;
+        }
+
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('v'), KeyModifiers::SHIFT));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('s'), KeyModifiers::empty()));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('c'), KeyModifiers::empty()));
+        app.handle_copy_mode_key(TerminalKey::new(KeyCode::Char('y'), KeyModifiers::empty()));
+
+        assert_eq!(copy_mode_clipboard_text(&mut app), "alpha\nbeta\ngamma");
     }
 
     #[tokio::test]
