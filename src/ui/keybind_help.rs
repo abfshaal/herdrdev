@@ -114,6 +114,7 @@ pub(super) fn keybind_help_groups(app: &AppState) -> Vec<HelpGroup> {
         help_entry(keybind_label(&kb.close_workspace), "close workspace"),
         help_entry(keybind_label(&kb.previous_workspace), "previous workspace"),
         help_entry(keybind_label(&kb.next_workspace), "next workspace"),
+        help_entry(keybind_label(&kb.last_workspace), "last workspace"),
         help_entry(indexed_label(&kb.switch_workspace), "switch workspace 1-9"),
         help_entry(keybind_label(&kb.previous_agent), "previous agent"),
         help_entry(keybind_label(&kb.next_agent), "next agent"),
@@ -122,6 +123,7 @@ pub(super) fn keybind_help_groups(app: &AppState) -> Vec<HelpGroup> {
         help_entry(keybind_label(&kb.rename_tab), "rename tab"),
         help_entry(keybind_label(&kb.previous_tab), "previous tab"),
         help_entry(keybind_label(&kb.next_tab), "next tab"),
+        help_entry(keybind_label(&kb.last_tab), "last tab"),
         help_entry(indexed_label(&kb.switch_tab), "switch tab 1-9"),
         help_entry(keybind_label(&kb.close_tab), "close tab"),
     ];

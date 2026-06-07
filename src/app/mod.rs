@@ -404,6 +404,8 @@ impl App {
             workspaces,
             active,
             previous_pane_focus: None,
+            previous_workspace_id: None,
+            previous_tab_by_workspace_id: std::collections::HashMap::new(),
             selected,
             mode,
             should_quit: false,

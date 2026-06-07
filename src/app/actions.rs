@@ -152,6 +152,26 @@ impl AppState {
         }
     }
 
+    fn record_workspace_focus_after_navigation(&mut self, previous: Option<String>) {
+        let current = self
+            .active
+            .and_then(|idx| self.workspaces.get(idx))
+            .map(|ws| ws.id.clone());
+        if previous != current {
+            self.previous_workspace_id = previous;
+        }
+    }
+
+    fn record_tab_focus_after_navigation(&mut self, ws_idx: usize, previous_tab_idx: usize) {
+        let Some(ws) = self.workspaces.get(ws_idx) else {
+            return;
+        };
+        if ws.active_tab != previous_tab_idx {
+            self.previous_tab_by_workspace_id
+                .insert(ws.id.clone(), previous_tab_idx);
+        }
+    }
+
     pub(crate) fn focus_pane_in_workspace(&mut self, ws_idx: usize, pane_id: PaneId) -> bool {
         let Some(ws) = self.workspaces.get(ws_idx) else {
             return false;
@@ -802,6 +822,10 @@ impl AppState {
     pub fn switch_workspace(&mut self, idx: usize) {
         if idx < self.workspaces.len() {
             let previous_focus = self.current_pane_focus_target();
+            let previous_workspace_id = self
+                .active
+                .and_then(|active_idx| self.workspaces.get(active_idx))
+                .map(|ws| ws.id.clone());
             self.selection = None;
             self.selection_autoscroll = None;
             self.active = Some(idx);
@@ -825,6 +849,7 @@ impl AppState {
             self.tab_scroll_follow_active = true;
             self.refresh_tab_bar_view();
             self.record_pane_focus_after_navigation(previous_focus);
+            self.record_workspace_focus_after_navigation(previous_workspace_id);
         }
     }
 
@@ -841,6 +866,11 @@ impl AppState {
         }
 
         let previous_focus = self.current_pane_focus_target();
+        let previous_workspace_id = self
+            .active
+            .and_then(|active_idx| self.workspaces.get(active_idx))
+            .map(|ws| ws.id.clone());
+        let previous_tab_idx = self.workspaces[ws_idx].active_tab;
         let workspace_changed = self.active != Some(ws_idx);
         self.selection = None;
         self.selection_autoscroll = None;
@@ -868,6 +898,8 @@ impl AppState {
         self.tab_scroll_follow_active = true;
         self.refresh_tab_bar_view();
         self.record_pane_focus_after_navigation(previous_focus);
+        self.record_workspace_focus_after_navigation(previous_workspace_id);
+        self.record_tab_focus_after_navigation(ws_idx, previous_tab_idx);
         true
     }
 
@@ -953,6 +985,16 @@ impl AppState {
     pub fn switch_tab(&mut self, idx: usize) {
         if let Some(ws_idx) = self.active {
             let previous_focus = self.current_pane_focus_target();
+            let Some(previous_tab_idx) = self.workspaces.get(ws_idx).map(|ws| ws.active_tab) else {
+                return;
+            };
+            if self
+                .workspaces
+                .get(ws_idx)
+                .is_none_or(|ws| idx >= ws.tabs.len())
+            {
+                return;
+            }
             self.selection = None;
             self.selection_autoscroll = None;
             let Some(ws) = self.workspaces.get_mut(ws_idx) else {
@@ -966,6 +1008,7 @@ impl AppState {
             self.tab_scroll_follow_active = true;
             self.refresh_tab_bar_view();
             self.record_pane_focus_after_navigation(previous_focus);
+            self.record_tab_focus_after_navigation(ws_idx, previous_tab_idx);
         }
     }
 
@@ -1053,6 +1096,25 @@ impl AppState {
         self.switch_workspace(prev);
     }
 
+    pub fn last_workspace(&mut self) {
+        let Some(target_id) = self.previous_workspace_id.clone() else {
+            return;
+        };
+        let Some(target_idx) = self.workspaces.iter().position(|ws| ws.id == target_id) else {
+            self.previous_workspace_id = None;
+            return;
+        };
+        let current_id = self
+            .active
+            .and_then(|idx| self.workspaces.get(idx))
+            .map(|ws| ws.id.clone());
+        if current_id.as_ref() == Some(&target_id) {
+            self.previous_workspace_id = None;
+            return;
+        }
+        self.switch_workspace(target_idx);
+    }
+
     pub fn move_workspace(&mut self, source_idx: usize, insert_idx: usize) {
         if source_idx >= self.workspaces.len() || insert_idx > self.workspaces.len() {
             return;
@@ -1124,6 +1186,32 @@ impl AppState {
                 self.switch_tab(prev);
             }
         }
+    }
+
+    pub fn last_tab(&mut self) {
+        let Some(ws_idx) = self.active else {
+            return;
+        };
+        let Some(ws) = self.workspaces.get(ws_idx) else {
+            return;
+        };
+        let workspace_id = ws.id.clone();
+        let Some(target_idx) = self
+            .previous_tab_by_workspace_id
+            .get(&workspace_id)
+            .copied()
+        else {
+            return;
+        };
+        if target_idx >= ws.tabs.len() {
+            self.previous_tab_by_workspace_id.remove(&workspace_id);
+            return;
+        }
+        if target_idx == ws.active_tab {
+            self.previous_tab_by_workspace_id.remove(&workspace_id);
+            return;
+        }
+        self.switch_tab(target_idx);
     }
 
     pub fn next_agent(&mut self) {
@@ -1289,12 +1377,26 @@ impl AppState {
             .filter(|indices| indices.len() >= 2)
             .unwrap_or_else(|| vec![self.selected]);
 
+        let closing_workspace_ids = close_indices
+            .iter()
+            .filter_map(|idx| self.workspaces.get(*idx).map(|ws| ws.id.clone()))
+            .collect::<Vec<_>>();
         let mut terminal_ids = Vec::new();
         for idx in &close_indices {
             terminal_ids.extend(self.terminal_ids_for_workspace(*idx));
             if let Some(workspace_id) = self.workspaces.get(*idx).map(|ws| ws.id.clone()) {
                 crate::logging::workspace_closed(&workspace_id);
             }
+        }
+        for workspace_id in &closing_workspace_ids {
+            self.previous_tab_by_workspace_id.remove(workspace_id);
+        }
+        if self
+            .previous_workspace_id
+            .as_ref()
+            .is_some_and(|id| closing_workspace_ids.contains(id))
+        {
+            self.previous_workspace_id = None;
         }
         for idx in close_indices.iter().rev() {
             self.workspaces.remove(*idx);
@@ -1508,6 +1610,12 @@ impl AppState {
         self.selection = None;
         self.selection_autoscroll = None;
         self.mark_session_dirty();
+        let active_workspace_id =
+            active.and_then(|i| self.workspaces.get(i).map(|ws| ws.id.clone()));
+        let active_tab_count = active
+            .and_then(|i| self.workspaces.get(i))
+            .map(|ws| ws.tabs.len())
+            .unwrap_or(0);
         let terminal_ids = active
             .and_then(|i| {
                 self.workspaces
@@ -1526,6 +1634,15 @@ impl AppState {
             }
             self.close_selected_workspace();
         } else {
+            if let Some(workspace_id) = active_workspace_id {
+                let current_tab_count = active
+                    .and_then(|i| self.workspaces.get(i))
+                    .map(|ws| ws.tabs.len())
+                    .unwrap_or(0);
+                if current_tab_count != active_tab_count {
+                    self.previous_tab_by_workspace_id.remove(&workspace_id);
+                }
+            }
             self.remove_unattached_terminal_ids(terminal_ids);
         }
         false
@@ -1561,6 +1678,7 @@ impl AppState {
             return false;
         }
         if let Some(ws_idx) = self.active {
+            let active_workspace_id = self.workspaces.get(ws_idx).map(|ws| ws.id.clone());
             let terminal_ids = self
                 .workspaces
                 .get(ws_idx)
@@ -1572,6 +1690,10 @@ impl AppState {
             let workspace_id = ws.id.clone();
             let closing_tab_id = format!("{}:{}", workspace_id, ws.active_tab + 1);
             ws.close_active_tab();
+            if let Some(active_workspace_id) = active_workspace_id {
+                self.previous_tab_by_workspace_id
+                    .remove(&active_workspace_id);
+            }
             self.remove_unattached_terminal_ids(terminal_ids);
             crate::logging::tab_closed(&workspace_id, &closing_tab_id);
             self.tab_scroll_follow_active = true;
@@ -3188,6 +3310,72 @@ mod tests {
         state.last_pane();
 
         assert_eq!(state.workspaces[0].focused_pane_id(), Some(right));
+    }
+
+    #[test]
+    fn last_workspace_toggles_to_previous_workspace_by_id() {
+        let mut state = app_with_workspaces(&["one", "two", "three"]);
+        let first_id = state.workspaces[0].id.clone();
+        let second_id = state.workspaces[1].id.clone();
+
+        state.switch_workspace(1);
+        state.move_workspace(0, state.workspaces.len());
+        state.last_workspace();
+
+        assert_eq!(state.workspaces[state.active.unwrap()].id, first_id);
+
+        state.last_workspace();
+
+        assert_eq!(state.workspaces[state.active.unwrap()].id, second_id);
+    }
+
+    #[test]
+    fn last_workspace_clears_stale_target() {
+        let mut state = app_with_workspaces(&["one", "two"]);
+
+        state.switch_workspace(1);
+        state.selected = 0;
+        state.close_selected_workspace();
+        state.last_workspace();
+
+        assert_eq!(state.active, Some(0));
+        assert!(state.previous_workspace_id.is_none());
+    }
+
+    #[test]
+    fn last_tab_toggles_within_active_workspace() {
+        let mut state = app_with_workspaces(&["one", "two"]);
+        let second_tab = state.workspaces[0].test_add_tab(Some("logs"));
+        let other_workspace_tab = state.workspaces[1].test_add_tab(Some("other"));
+
+        state.switch_tab(second_tab);
+        state.switch_workspace(1);
+        state.switch_tab(other_workspace_tab);
+        state.switch_workspace(0);
+        state.last_tab();
+
+        assert_eq!(state.active, Some(0));
+        assert_eq!(state.workspaces[0].active_tab, 0);
+
+        state.last_tab();
+
+        assert_eq!(state.active, Some(0));
+        assert_eq!(state.workspaces[0].active_tab, second_tab);
+    }
+
+    #[test]
+    fn last_tab_clears_stale_target() {
+        let mut state = app_with_workspaces(&["one"]);
+        let second_tab = state.workspaces[0].test_add_tab(Some("logs"));
+
+        state.switch_tab(second_tab);
+        state.close_tab();
+        state.last_tab();
+
+        assert_eq!(state.workspaces[0].active_tab, 0);
+        assert!(!state
+            .previous_tab_by_workspace_id
+            .contains_key(&state.workspaces[0].id));
     }
 
     #[test]

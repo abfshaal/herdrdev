@@ -487,12 +487,14 @@ pub(crate) enum NavigateAction {
     WorkspacePicker,
     PreviousWorkspace,
     NextWorkspace,
+    LastWorkspace,
     PreviousAgent,
     NextAgent,
     NewTab,
     RenameTab,
     PreviousTab,
     NextTab,
+    LastTab,
     CloseTab,
     RenamePane,
     FocusPaneLeft,
@@ -587,12 +589,14 @@ fn action_for_key(
         (&kb.close_workspace, NavigateAction::CloseWorkspace),
         (&kb.previous_workspace, NavigateAction::PreviousWorkspace),
         (&kb.next_workspace, NavigateAction::NextWorkspace),
+        (&kb.last_workspace, NavigateAction::LastWorkspace),
         (&kb.previous_agent, NavigateAction::PreviousAgent),
         (&kb.next_agent, NavigateAction::NextAgent),
         (&kb.new_tab, NavigateAction::NewTab),
         (&kb.rename_tab, NavigateAction::RenameTab),
         (&kb.previous_tab, NavigateAction::PreviousTab),
         (&kb.next_tab, NavigateAction::NextTab),
+        (&kb.last_tab, NavigateAction::LastTab),
         (&kb.close_tab, NavigateAction::CloseTab),
         (&kb.rename_pane, NavigateAction::RenamePane),
         (&kb.edit_scrollback, NavigateAction::EditScrollback),
@@ -732,6 +736,10 @@ pub(super) fn execute_navigate_action_in_context(
             state.next_workspace();
             leave_navigate_mode(state);
         }
+        NavigateAction::LastWorkspace => {
+            state.last_workspace();
+            leave_navigate_mode(state);
+        }
         NavigateAction::PreviousAgent => {
             state.previous_agent();
             leave_navigate_mode(state);
@@ -757,6 +765,10 @@ pub(super) fn execute_navigate_action_in_context(
         }
         NavigateAction::NextTab => {
             state.next_tab();
+            leave_navigate_mode(state);
+        }
+        NavigateAction::LastTab => {
+            state.last_tab();
             leave_navigate_mode(state);
         }
         NavigateAction::CloseTab => {
@@ -1532,6 +1544,25 @@ last_pane = "prefix+tab"
         );
 
         assert_eq!(pane_action, Some(NavigateAction::LastPane));
+    }
+
+    #[test]
+    fn default_prefix_l_maps_to_last_tab_and_shift_l_maps_to_last_workspace() {
+        let state = state_with_workspaces(&["test"]);
+
+        let tab_action = action_for_key(
+            &state,
+            TerminalKey::new(KeyCode::Char('l'), KeyModifiers::empty()),
+            BindingDispatch::Prefix,
+        );
+        let workspace_action = action_for_key(
+            &state,
+            TerminalKey::new(KeyCode::Char('l'), KeyModifiers::SHIFT),
+            BindingDispatch::Prefix,
+        );
+
+        assert_eq!(tab_action, Some(NavigateAction::LastTab));
+        assert_eq!(workspace_action, Some(NavigateAction::LastWorkspace));
     }
 
     #[test]

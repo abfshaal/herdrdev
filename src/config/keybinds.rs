@@ -274,6 +274,7 @@ pub struct Keybinds {
     pub open_notification_target: ActionKeybinds,
     pub previous_workspace: ActionKeybinds,
     pub next_workspace: ActionKeybinds,
+    pub last_workspace: ActionKeybinds,
     pub previous_agent: ActionKeybinds,
     pub next_agent: ActionKeybinds,
     pub focus_agent: Vec<IndexedKeybind>,
@@ -281,6 +282,7 @@ pub struct Keybinds {
     pub rename_tab: ActionKeybinds,
     pub previous_tab: ActionKeybinds,
     pub next_tab: ActionKeybinds,
+    pub last_tab: ActionKeybinds,
     pub switch_tab: Vec<IndexedKeybind>,
     pub switch_workspace: Vec<IndexedKeybind>,
     pub close_tab: ActionKeybinds,
@@ -453,6 +455,7 @@ impl Config {
             ),
             previous_workspace: action!("keys.previous_workspace", &self.keys.previous_workspace),
             next_workspace: action!("keys.next_workspace", &self.keys.next_workspace),
+            last_workspace: action!("keys.last_workspace", &self.keys.last_workspace),
             previous_agent: action!("keys.previous_agent", &self.keys.previous_agent),
             next_agent: action!("keys.next_agent", &self.keys.next_agent),
             focus_agent: indexed!("keys.focus_agent", &self.keys.focus_agent),
@@ -460,6 +463,7 @@ impl Config {
             rename_tab: action!("keys.rename_tab", &self.keys.rename_tab),
             previous_tab: action!("keys.previous_tab", &self.keys.previous_tab),
             next_tab: action!("keys.next_tab", &self.keys.next_tab),
+            last_tab: action!("keys.last_tab", &self.keys.last_tab),
             switch_tab: indexed!("keys.switch_tab", &self.keys.switch_tab),
             switch_workspace: indexed!("keys.switch_workspace", &self.keys.switch_workspace),
             close_tab: action!("keys.close_tab", &self.keys.close_tab),
@@ -1325,9 +1329,24 @@ next_tab = "prefix+n"
     }
 
     #[test]
-    fn back_and_forth_keybinds_are_unset_by_default() {
+    fn back_and_forth_keybinds_use_tmux_style_defaults() {
         let kb = Config::default().keybinds();
+        assert_eq!(
+            binding_triggers(&kb.last_tab),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('l'),
+                KeyModifiers::empty()
+            ))]
+        );
+        assert_eq!(
+            binding_triggers(&kb.last_workspace),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('l'),
+                KeyModifiers::SHIFT
+            ))]
+        );
         assert!(kb.last_pane.bindings.is_empty());
+        assert!(kb.focus_pane_right.bindings.is_empty());
     }
 
     #[test]
