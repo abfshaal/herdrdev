@@ -39,7 +39,7 @@ impl App {
         self.state.update_dismissed = true;
 
         if self.state.is_prefix_key(raw_key) {
-            if !self.pass_through_key_to_focused_pane(raw_key) {
+            if !self.pass_through_key_to_terminal_input(raw_key) {
                 leave_command_mode(&mut self.state);
             }
             return;
@@ -108,13 +108,13 @@ impl App {
         }
     }
 
-    fn pass_through_key_to_focused_pane(&mut self, key: TerminalKey) -> bool {
+    fn pass_through_key_to_terminal_input(&mut self, key: TerminalKey) -> bool {
         let Some(ws_idx) = self.state.active else {
             return false;
         };
-        let Some(rt) = self
+        let Some((_pane_id, rt)) = self
             .state
-            .focused_runtime_in_workspace(&self.terminal_runtimes, ws_idx)
+            .terminal_input_runtime_in_workspace(&self.terminal_runtimes, ws_idx)
         else {
             return false;
         };

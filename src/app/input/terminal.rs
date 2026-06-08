@@ -22,7 +22,11 @@ impl App {
         let Some(input) = self.prepare_terminal_key_forward(key) else {
             return;
         };
-        if let Some(runtime) = self.lookup_runtime_sender(input.ws_idx, input.pane_id) {
+        if let Some(runtime) = self.state.terminal_input_runtime_for_pane_in_workspace(
+            &self.terminal_runtimes,
+            input.ws_idx,
+            input.pane_id,
+        ) {
             let _ = runtime.try_send_bytes(input.bytes);
         }
     }
@@ -87,14 +91,12 @@ impl App {
         }
 
         let ws_idx = self.state.active?;
-        let ws = self.state.workspaces.get(ws_idx)?;
-        let pane_id = ws.focused_pane_id()?;
-        let rt =
-            self.state
-                .runtime_for_pane_in_workspace(&self.terminal_runtimes, ws_idx, pane_id)?;
+        let (pane_id, rt) = self
+            .state
+            .terminal_input_runtime_in_workspace(&self.terminal_runtimes, ws_idx)?;
 
-        // Intercept plain PageUp/PageDown presses for pane scrollback when the
-        // focused pane doesn't handle its own scrolling (e.g., a plain shell
+        // Intercept plain PageUp/PageDown presses for target scrollback when the
+        // terminal input target doesn't handle its own scrolling (e.g., a plain shell
         // with mouse off). Modified page keys are pane shortcuts, and release
         // events should not produce a second host-scroll action.
         // Only intercept when we know the pane state; if input_state is unknown,
@@ -114,16 +116,22 @@ impl App {
                     ) {
                         let lines = self
                             .state
-                            .pane_info_by_id(pane_id)
-                            .map(|info| info.inner_rect.height as usize)
+                            .view
+                            .floating_terminal
+                            .as_ref()
+                            .filter(|floating| floating.pane_id == pane_id)
+                            .map(|floating| floating.inner_rect.height as usize)
+                            .or_else(|| {
+                                self.state
+                                    .pane_info_by_id(pane_id)
+                                    .map(|info| info.inner_rect.height as usize)
+                            })
                             .unwrap_or(10)
                             .max(1);
                         if key_event.code == KeyCode::PageUp {
-                            self.state
-                                .scroll_pane_up(&self.terminal_runtimes, pane_id, lines);
+                            rt.scroll_up(lines);
                         } else {
-                            self.state
-                                .scroll_pane_down(&self.terminal_runtimes, pane_id, lines);
+                            rt.scroll_down(lines);
                         }
                         debug!(
                             code = ?key_event.code,
@@ -186,7 +194,11 @@ impl App {
         let Some(input) = self.prepare_terminal_key_forward(key) else {
             return;
         };
-        if let Some(runtime) = self.lookup_runtime_sender(input.ws_idx, input.pane_id) {
+        if let Some(runtime) = self.state.terminal_input_runtime_for_pane_in_workspace(
+            &self.terminal_runtimes,
+            input.ws_idx,
+            input.pane_id,
+        ) {
             let _ = runtime.send_bytes(input.bytes).await;
         }
     }
@@ -224,6 +236,41 @@ mod tests {
         app.state.mode = Mode::Terminal;
         app.state.view.pane_infos = pane_infos;
         (app, info)
+    }
+
+    fn app_with_tiled_and_floating_channels(
+        floating_visible: bool,
+    ) -> (
+        App,
+        tokio::sync::mpsc::Receiver<bytes::Bytes>,
+        tokio::sync::mpsc::Receiver<bytes::Bytes>,
+        crate::layout::PaneId,
+        crate::layout::PaneId,
+    ) {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let pane_id = ws.tabs[0].root_pane;
+        let pane_infos = ws.tabs[0].layout.panes(Rect::new(26, 2, 80, 18));
+        let info = pane_infos[0].clone();
+        let (tiled_runtime, tiled_rx) = crate::terminal::TerminalRuntime::test_with_channel(
+            info.inner_rect.width,
+            info.inner_rect.height,
+        );
+        ws.tabs[0].runtimes.insert(pane_id, tiled_runtime);
+        let (floating_pane_id, _floating_terminal_id) =
+            ws.test_set_floating_terminal(floating_visible);
+        let (floating_runtime, floating_rx) = crate::terminal::TerminalRuntime::test_with_channel(
+            info.inner_rect.width,
+            info.inner_rect.height,
+        );
+        ws.test_runtimes.insert(floating_pane_id, floating_runtime);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.view.pane_infos = pane_infos;
+        (app, tiled_rx, floating_rx, pane_id, floating_pane_id)
     }
 
     fn double_click(app: &mut App, col: u16, row: u16) {
@@ -908,6 +955,149 @@ mod tests {
         let bytes = rx.try_recv().unwrap();
         assert_eq!(bytes.as_ref(), b"\x1b\x7f");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn visible_floating_terminal_receives_terminal_key_before_focused_tiled_pane() {
+        let (mut app, mut tiled_rx, mut floating_rx, _pane_id, _floating_pane_id) =
+            app_with_tiled_and_floating_channels(true);
+
+        app.handle_terminal_key_headless(TerminalKey::new(
+            KeyCode::Char('x'),
+            KeyModifiers::empty(),
+        ));
+
+        assert_eq!(floating_rx.try_recv().unwrap().as_ref(), b"x");
+        assert!(floating_rx.try_recv().is_err());
+        assert!(tiled_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn hidden_floating_terminal_does_not_receive_terminal_key() {
+        let (mut app, mut tiled_rx, mut floating_rx, _pane_id, _floating_pane_id) =
+            app_with_tiled_and_floating_channels(false);
+
+        app.handle_terminal_key_headless(TerminalKey::new(
+            KeyCode::Char('x'),
+            KeyModifiers::empty(),
+        ));
+
+        assert_eq!(tiled_rx.try_recv().unwrap().as_ref(), b"x");
+        assert!(tiled_rx.try_recv().is_err());
+        assert!(floating_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn hidden_after_visible_returns_input_to_focused_tiled_pane_without_layout_change() {
+        let (mut app, mut tiled_rx, mut floating_rx, _pane_id, _floating_pane_id) =
+            app_with_tiled_and_floating_channels(true);
+        let active_tab = app.state.workspaces[0].active_tab;
+        let pane_count = app.state.workspaces[0].tabs[active_tab].layout.pane_count();
+        let focused = app.state.workspaces[0].tabs[active_tab].layout.focused();
+
+        app.state.workspaces[0].set_floating_terminal_visible(false);
+        app.handle_terminal_key_headless(TerminalKey::new(
+            KeyCode::Char('x'),
+            KeyModifiers::empty(),
+        ));
+
+        assert_eq!(tiled_rx.try_recv().unwrap().as_ref(), b"x");
+        assert!(floating_rx.try_recv().is_err());
+        assert_eq!(app.state.workspaces[0].active_tab, active_tab);
+        assert_eq!(
+            app.state.workspaces[0].tabs[active_tab].layout.pane_count(),
+            pane_count
+        );
+        assert_eq!(
+            app.state.workspaces[0].tabs[active_tab].layout.focused(),
+            focused
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_navigation_intercepts_before_visible_floating_terminal_forwarding() {
+        let (mut app, mut tiled_rx, mut floating_rx, _pane_id, _floating_pane_id) =
+            app_with_tiled_and_floating_channels(true);
+        app.state.keybinds.next_agent = crate::config::ActionKeybinds::direct("alt+a");
+        assert_eq!(
+            super::super::terminal_direct_navigation_action(
+                &app.state,
+                TerminalKey::new(KeyCode::Char('a'), KeyModifiers::ALT),
+            ),
+            Some(super::super::navigate::NavigateAction::NextAgent)
+        );
+
+        app.handle_terminal_key_headless(TerminalKey::new(KeyCode::Char('a'), KeyModifiers::ALT));
+        assert!(floating_rx.try_recv().is_err());
+        assert!(tiled_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn prefix_double_press_passes_through_to_visible_floating_terminal() {
+        let (mut app, mut tiled_rx, mut floating_rx, _pane_id, _floating_pane_id) =
+            app_with_tiled_and_floating_channels(true);
+        let prefix = TerminalKey::new(app.state.prefix_code, app.state.prefix_mods);
+
+        app.handle_terminal_key_headless(prefix);
+        app.handle_prefix_key(prefix);
+
+        assert_eq!(app.state.mode, Mode::Terminal);
+        assert_eq!(floating_rx.try_recv().unwrap().as_ref(), b"\x02");
+        assert!(floating_rx.try_recv().is_err());
+        assert!(tiled_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn page_up_scrolls_visible_floating_terminal() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let root_pane = ws.tabs[0].root_pane;
+        let (tiled_runtime, mut tiled_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel(80, 18);
+        ws.tabs[0].runtimes.insert(root_pane, tiled_runtime);
+        let (floating_pane_id, floating_terminal_id) = ws.test_set_floating_terminal(true);
+        let floating_inner = Rect::new(11, 5, 78, 18);
+        ws.test_runtimes.insert(
+            floating_pane_id,
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(
+                floating_inner.width,
+                floating_inner.height,
+                16 * 1024,
+                &numbered_lines_bytes(64),
+            ),
+        );
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.view.floating_terminal = Some(crate::app::state::FloatingTerminalView {
+            pane_id: floating_pane_id,
+            terminal_id: floating_terminal_id,
+            rect: Rect::new(10, 4, 80, 20),
+            inner_rect: floating_inner,
+            scrollbar_rect: None,
+        });
+
+        let start_metrics = app.state.workspaces[0]
+            .test_runtimes
+            .get(&floating_pane_id)
+            .and_then(crate::terminal::TerminalRuntime::scroll_metrics)
+            .expect("initial floating scroll metrics");
+        assert_eq!(start_metrics.offset_from_bottom, 0);
+
+        app.handle_terminal_key_headless(TerminalKey::new(KeyCode::PageUp, KeyModifiers::empty()));
+
+        let end_metrics = app.state.workspaces[0]
+            .test_runtimes
+            .get(&floating_pane_id)
+            .and_then(crate::terminal::TerminalRuntime::scroll_metrics)
+            .expect("floating scroll metrics after PageUp");
+        assert_eq!(
+            end_metrics.offset_from_bottom,
+            floating_inner.height as usize
+        );
+        assert!(tiled_rx.try_recv().is_err());
     }
 
     #[tokio::test]

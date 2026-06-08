@@ -1581,6 +1581,57 @@ impl AppState {
         })
     }
 
+    pub(crate) fn visible_floating_runtime_in_workspace<'a>(
+        &'a self,
+        terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,
+        ws_idx: usize,
+    ) -> Option<(crate::layout::PaneId, &'a crate::terminal::TerminalRuntime)> {
+        let ws = self.workspaces.get(ws_idx)?;
+        let floating = ws.visible_floating_terminal()?;
+        let pane_id = floating.pane_id();
+        #[cfg(test)]
+        if let Some(runtime) = ws.test_runtimes.get(&pane_id) {
+            return Some((pane_id, runtime));
+        }
+        #[cfg(test)]
+        if let Some(runtime) = ws.tabs.iter().find_map(|tab| tab.runtimes.get(&pane_id)) {
+            return Some((pane_id, runtime));
+        }
+        terminal_runtimes
+            .get(floating.terminal_id())
+            .map(|runtime| (pane_id, runtime))
+    }
+
+    pub(crate) fn terminal_input_runtime_in_workspace<'a>(
+        &'a self,
+        terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,
+        ws_idx: usize,
+    ) -> Option<(crate::layout::PaneId, &'a crate::terminal::TerminalRuntime)> {
+        if let Some(input) = self.visible_floating_runtime_in_workspace(terminal_runtimes, ws_idx) {
+            return Some(input);
+        }
+        let ws = self.workspaces.get(ws_idx)?;
+        let pane_id = ws.focused_pane_id()?;
+        self.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, pane_id)
+            .map(|runtime| (pane_id, runtime))
+    }
+
+    pub(crate) fn terminal_input_runtime_for_pane_in_workspace<'a>(
+        &'a self,
+        terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+    ) -> Option<&'a crate::terminal::TerminalRuntime> {
+        if let Some((floating_pane_id, runtime)) =
+            self.visible_floating_runtime_in_workspace(terminal_runtimes, ws_idx)
+        {
+            if floating_pane_id == pane_id {
+                return Some(runtime);
+            }
+        }
+        self.runtime_for_pane_in_workspace(terminal_runtimes, ws_idx, pane_id)
+    }
+
     pub(crate) fn focused_runtime_in_workspace<'a>(
         &'a self,
         terminal_runtimes: &'a crate::terminal::TerminalRuntimeRegistry,

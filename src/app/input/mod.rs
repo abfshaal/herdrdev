@@ -100,9 +100,9 @@ impl App {
             return;
         }
         if let Some(ws_idx) = self.state.active {
-            if let Some(rt) = self
+            if let Some((_pane_id, rt)) = self
                 .state
-                .focused_runtime_in_workspace(&self.terminal_runtimes, ws_idx)
+                .terminal_input_runtime_in_workspace(&self.terminal_runtimes, ws_idx)
             {
                 let _ = rt.send_paste(text).await;
             }
@@ -786,6 +786,30 @@ mod floating_terminal_tests {
             .expect("floating terminal id")
             .clone();
         assert_eq!(state.terminals[&floating_terminal_id].cwd, cwd);
+    }
+
+    #[tokio::test]
+    async fn paste_routes_to_visible_floating_terminal_before_focused_tiled_pane() {
+        let mut app = app_for_mouse_test();
+        let mut ws = crate::workspace::Workspace::test_new("test");
+        let pane_id = ws.tabs[0].root_pane;
+        let (tiled_runtime, mut tiled_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        ws.tabs[0].runtimes.insert(pane_id, tiled_runtime);
+        let (floating_pane_id, _floating_terminal_id) = ws.test_set_floating_terminal(true);
+        let (floating_runtime, mut floating_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        ws.test_runtimes.insert(floating_pane_id, floating_runtime);
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+
+        app.handle_paste("hello".to_string()).await;
+
+        assert_eq!(floating_rx.try_recv().unwrap().as_ref(), b"hello");
+        assert!(floating_rx.try_recv().is_err());
+        assert!(tiled_rx.try_recv().is_err());
     }
 
     #[test]
