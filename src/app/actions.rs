@@ -1,7 +1,7 @@
 //! Pure state mutations on AppState.
 //! These don't need channels, async, or PTY runtime.
 
-use tracing::{info, warn};
+use tracing::{info, trace, warn};
 
 use crate::detect::{Agent, AgentState};
 use crate::events::AppEvent;
@@ -1412,13 +1412,22 @@ impl AppState {
         &self,
         ws_idx: usize,
     ) -> Vec<crate::terminal::TerminalId> {
-        self.workspaces
+        let mut terminal_ids = self
+            .workspaces
             .get(ws_idx)
             .into_iter()
             .flat_map(|ws| &ws.tabs)
             .flat_map(|tab| tab.panes.values())
             .map(|pane| pane.attached_terminal_id.clone())
-            .collect()
+            .collect::<Vec<_>>();
+        if let Some(terminal_id) = self
+            .workspaces
+            .get(ws_idx)
+            .and_then(crate::workspace::Workspace::floating_terminal_id)
+        {
+            terminal_ids.push(terminal_id.clone());
+        }
+        terminal_ids
     }
 
     pub(crate) fn terminal_ids_for_tab(
@@ -1452,11 +1461,12 @@ impl AppState {
     ) {
         for terminal_id in terminal_ids {
             let still_attached = self.workspaces.iter().any(|ws| {
-                ws.tabs.iter().any(|tab| {
-                    tab.panes
-                        .values()
-                        .any(|pane| pane.attached_terminal_id == terminal_id)
-                })
+                ws.floating_terminal_id() == Some(&terminal_id)
+                    || ws.tabs.iter().any(|tab| {
+                        tab.panes
+                            .values()
+                            .any(|pane| pane.attached_terminal_id == terminal_id)
+                    })
             });
             if !still_attached
                 && self.terminals.remove(&terminal_id).is_some()
@@ -1501,6 +1511,9 @@ impl AppState {
         for idx in &close_indices {
             terminal_ids.extend(self.terminal_ids_for_workspace(*idx));
             if let Some(workspace_id) = self.workspaces.get(*idx).map(|ws| ws.id.clone()) {
+                if self.workspaces[*idx].floating_terminal_id().is_some() {
+                    info!(workspace_id = %workspace_id, "closing floating terminal for workspace");
+                }
                 crate::logging::workspace_closed(&workspace_id);
             }
         }
@@ -2237,6 +2250,23 @@ fn is_trailing_token_wrapper(ch: char) -> bool {
 // Event handling
 // ---------------------------------------------------------------------------
 
+fn event_pane_id(event: &AppEvent) -> Option<PaneId> {
+    match event {
+        AppEvent::PaneDied { pane_id }
+        | AppEvent::StateChanged { pane_id, .. }
+        | AppEvent::HookStateReported { pane_id, .. }
+        | AppEvent::AgentSessionReported { pane_id, .. }
+        | AppEvent::HookMetadataReported { pane_id, .. }
+        | AppEvent::HookAuthorityCleared { pane_id, .. }
+        | AppEvent::HookAgentReleased { pane_id, .. } => Some(*pane_id),
+        AppEvent::UpdateReady { .. }
+        | AppEvent::ClipboardWrite { .. }
+        | AppEvent::GitStatusRefreshed { .. }
+        | AppEvent::WorktreeAddFinished(_)
+        | AppEvent::WorktreeRemoveFinished(_) => None,
+    }
+}
+
 impl AppState {
     pub fn apply_workspace_git_statuses(
         &mut self,
@@ -2279,6 +2309,15 @@ impl AppState {
     }
 
     pub fn handle_app_event(&mut self, event: AppEvent) -> Vec<PaneStateUpdate> {
+        if let Some(pane_id) = event_pane_id(&event) {
+            if let Some(ws_idx) = self.floating_workspace_index_for_pane(pane_id) {
+                if !matches!(event, AppEvent::PaneDied { .. }) {
+                    trace!(workspace_id = %self.workspaces[ws_idx].id, "ignored floating terminal event");
+                    return Vec::new();
+                }
+            }
+        }
+
         match event {
             AppEvent::PaneDied { pane_id } => {
                 self.handle_pane_died(pane_id);
@@ -2450,6 +2489,12 @@ impl AppState {
         }
     }
 
+    fn floating_workspace_index_for_pane(&self, pane_id: PaneId) -> Option<usize> {
+        self.workspaces
+            .iter()
+            .position(|ws| ws.floating_terminal_pane_id() == Some(pane_id))
+    }
+
     fn update_terminal_state<F>(&mut self, pane_id: PaneId, update: F) -> Option<PaneStateUpdate>
     where
         F: FnOnce(&mut crate::terminal::TerminalState) -> Option<TerminalStateMutation>,
@@ -2560,6 +2605,26 @@ impl AppState {
     }
 
     fn handle_pane_died(&mut self, pane_id: PaneId) {
+        if let Some(ws_idx) = self.floating_workspace_index_for_pane(pane_id) {
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.pane_id == pane_id)
+            {
+                self.selection = None;
+                self.selection_autoscroll = None;
+            }
+            if let Some(floating) = self.workspaces[ws_idx].take_floating_terminal() {
+                let terminal_id = floating.terminal_id().clone();
+                self.terminals.remove(&terminal_id);
+                if !self.terminal_runtime_shutdowns.contains(&terminal_id) {
+                    self.terminal_runtime_shutdowns.push(terminal_id);
+                }
+                info!(workspace_id = %self.workspaces[ws_idx].id, "floating terminal exited");
+            }
+            return;
+        }
+
         let ws_idx = self
             .workspaces
             .iter()
@@ -2646,6 +2711,20 @@ mod tests {
             checkout_path: format!("/repo/worktree-{ws_idx}").into(),
             is_linked_worktree: true,
         });
+    }
+
+    fn add_test_floating_terminal(
+        state: &mut AppState,
+        ws_idx: usize,
+        visible: bool,
+    ) -> (PaneId, crate::terminal::TerminalId) {
+        let (pane_id, terminal_id) = state.workspaces[ws_idx].test_set_floating_terminal(visible);
+        let cwd = state.workspaces[ws_idx].resolved_identity_cwd().unwrap();
+        state.terminals.insert(
+            terminal_id.clone(),
+            crate::terminal::TerminalState::new(terminal_id.clone(), cwd),
+        );
+        (pane_id, terminal_id)
     }
 
     fn mark_parent_worktree(state: &mut AppState, ws_idx: usize) {
@@ -4453,6 +4532,211 @@ mod tests {
         assert_eq!(state.view.pane_infos.len(), 1);
         assert_eq!(state.view.pane_infos[0].id, right);
         assert!(state.view.pane_infos[0].inner_rect.x > state.view.pane_infos[0].rect.x);
+    }
+
+    #[test]
+    fn close_tab_preserves_floating_terminal() {
+        let mut state = app_with_workspaces(&["test"]);
+        let tab_idx = state.workspaces[0].test_add_tab(Some("logs"));
+        state.ensure_test_terminals();
+        let (floating_pane_id, floating_terminal_id) =
+            add_test_floating_terminal(&mut state, 0, true);
+        state.workspaces[0].switch_tab(tab_idx);
+
+        state.close_tab();
+
+        assert_eq!(
+            state.workspaces[0].floating_terminal_pane_id(),
+            Some(floating_pane_id)
+        );
+        assert_eq!(
+            state.workspaces[0].floating_terminal_id(),
+            Some(&floating_terminal_id)
+        );
+        assert!(state.terminals.contains_key(&floating_terminal_id));
+        assert!(!state
+            .terminal_runtime_shutdowns
+            .contains(&floating_terminal_id));
+    }
+
+    #[test]
+    fn close_pane_preserves_floating_terminal() {
+        let mut state = app_with_workspaces(&["test"]);
+        let pane_id = state.workspaces[0].test_split(Direction::Horizontal);
+        state.ensure_test_terminals();
+        let (floating_pane_id, floating_terminal_id) =
+            add_test_floating_terminal(&mut state, 0, false);
+        state.workspaces[0].layout.focus_pane(pane_id);
+
+        state.close_pane();
+
+        assert_eq!(
+            state.workspaces[0].floating_terminal_pane_id(),
+            Some(floating_pane_id)
+        );
+        assert_eq!(
+            state.workspaces[0].floating_terminal_id(),
+            Some(&floating_terminal_id)
+        );
+        assert!(state.terminals.contains_key(&floating_terminal_id));
+        assert!(!state
+            .terminal_runtime_shutdowns
+            .contains(&floating_terminal_id));
+    }
+
+    #[test]
+    fn close_workspace_removes_floating_terminal_state_and_metadata() {
+        let mut state = app_with_workspaces(&["one", "two"]);
+        let (_, floating_terminal_id) = add_test_floating_terminal(&mut state, 0, true);
+        let other_terminal_id = state
+            .terminal_id_for_pane(1, state.workspaces[1].tabs[0].root_pane)
+            .unwrap();
+
+        state.close_selected_workspace();
+
+        assert_eq!(state.workspaces.len(), 1);
+        assert!(state.workspaces[0].floating_terminal().is_none());
+        assert!(!state.terminals.contains_key(&floating_terminal_id));
+        assert!(state
+            .terminal_runtime_shutdowns
+            .contains(&floating_terminal_id));
+        assert!(state.terminals.contains_key(&other_terminal_id));
+    }
+
+    #[test]
+    fn pane_died_for_floating_terminal_removes_only_floating_terminal() {
+        let mut state = app_with_workspaces(&["one", "two"]);
+        let (floating_pane_id, floating_terminal_id) =
+            add_test_floating_terminal(&mut state, 0, true);
+        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.session_dirty = false;
+        let workspace_ids = state
+            .workspaces
+            .iter()
+            .map(|ws| ws.id.clone())
+            .collect::<Vec<_>>();
+
+        let updates = state.handle_app_event(AppEvent::PaneDied {
+            pane_id: floating_pane_id,
+        });
+
+        assert!(updates.is_empty());
+        assert_eq!(state.workspaces.len(), 2);
+        assert_eq!(
+            state
+                .workspaces
+                .iter()
+                .map(|ws| ws.id.clone())
+                .collect::<Vec<_>>(),
+            workspace_ids
+        );
+        assert!(state.workspaces[0].floating_terminal().is_none());
+        assert!(!state.terminals.contains_key(&floating_terminal_id));
+        assert!(state
+            .terminal_runtime_shutdowns
+            .contains(&floating_terminal_id));
+        assert!(state.toast.is_none());
+        assert!(!state.session_dirty);
+    }
+
+    #[test]
+    fn non_death_floating_events_are_ignored_without_agent_side_effects() {
+        let mut state = app_with_workspaces(&["active"]);
+        let (floating_pane_id, floating_terminal_id) =
+            add_test_floating_terminal(&mut state, 0, true);
+        state.toast_config.delivery = crate::config::ToastDelivery::Herdr;
+        state.session_dirty = false;
+        let focused = state.workspaces[0].focused_pane_id();
+        let selected = state.selected;
+        let active = state.active;
+
+        let events = vec![
+            AppEvent::StateChanged {
+                pane_id: floating_pane_id,
+                agent: Some(Agent::Pi),
+                state: AgentState::Blocked,
+                visible_blocker: true,
+                visible_idle: false,
+                visible_working: false,
+                process_exited: false,
+                observed_at: std::time::Instant::now(),
+            },
+            AppEvent::HookStateReported {
+                pane_id: floating_pane_id,
+                source: "herdr:pi".into(),
+                agent_label: "pi".into(),
+                state: AgentState::Working,
+                message: Some("busy".into()),
+                custom_status: Some("running".into()),
+                seq: Some(1),
+                session_ref: crate::agent_resume::AgentSessionRef::path("/tmp/floating.jsonl"),
+            },
+            AppEvent::AgentSessionReported {
+                pane_id: floating_pane_id,
+                source: "herdr:pi".into(),
+                agent_label: "pi".into(),
+                seq: Some(2),
+                session_ref: crate::agent_resume::AgentSessionRef::id("floating-session"),
+            },
+            AppEvent::HookMetadataReported {
+                pane_id: floating_pane_id,
+                source: "hook".into(),
+                agent_label: Some("pi".into()),
+                applies_to_source: None,
+                title: Some("title".into()),
+                display_agent: Some("Pi".into()),
+                custom_status: Some("status".into()),
+                state_labels: std::collections::HashMap::new(),
+                clear_title: false,
+                clear_display_agent: false,
+                clear_custom_status: false,
+                clear_state_labels: false,
+                seq: Some(3),
+                ttl: None,
+            },
+            AppEvent::HookAuthorityCleared {
+                pane_id: floating_pane_id,
+                source: Some("hook".into()),
+                seq: Some(4),
+            },
+            AppEvent::HookAgentReleased {
+                pane_id: floating_pane_id,
+                source: "hook".into(),
+                agent_label: "pi".into(),
+                known_agent: Some(Agent::Pi),
+                seq: Some(5),
+            },
+        ];
+
+        for event in events {
+            let updates = state.handle_app_event(event);
+            assert!(updates.is_empty());
+        }
+
+        let terminal = state.terminals.get(&floating_terminal_id).unwrap();
+        assert_eq!(terminal.state, AgentState::Unknown);
+        assert!(terminal.detected_agent.is_none());
+        assert!(terminal.hook_authority.is_none());
+        assert!(terminal.agent_metadata.is_empty());
+        assert!(terminal.persisted_agent_session.is_none());
+        assert_eq!(state.workspaces[0].focused_pane_id(), focused);
+        assert_eq!(state.selected, selected);
+        assert_eq!(state.active, active);
+        assert!(state.toast.is_none());
+        assert!(!state.session_dirty);
+    }
+
+    #[test]
+    fn remove_unattached_terminal_ids_treats_floating_terminal_as_attached() {
+        let mut state = app_with_workspaces(&["test"]);
+        let (_, floating_terminal_id) = add_test_floating_terminal(&mut state, 0, false);
+
+        state.remove_unattached_terminal_ids([floating_terminal_id.clone()]);
+
+        assert!(state.terminals.contains_key(&floating_terminal_id));
+        assert!(!state
+            .terminal_runtime_shutdowns
+            .contains(&floating_terminal_id));
     }
 
     #[test]

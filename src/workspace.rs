@@ -81,21 +81,19 @@ pub(crate) fn generate_workspace_id() -> String {
     format!("w{micros:x}{counter:x}")
 }
 
-// Floating-terminal state is introduced before later tasks wire render/input/lifecycle users.
-#[allow(dead_code)]
 pub struct WorkspaceFloatingTerminal {
     pane_id: PaneId,
     pane: PaneState,
     visible: bool,
 }
 
-// Floating-terminal accessors are consumed incrementally by later implementation tasks.
-#[allow(dead_code)]
 impl WorkspaceFloatingTerminal {
     pub fn pane_id(&self) -> PaneId {
         self.pane_id
     }
 
+    // Used by later render/input tasks to access floating terminal pane state without public exposure.
+    #[allow(dead_code)]
     pub fn pane(&self) -> &PaneState {
         &self.pane
     }
@@ -135,8 +133,6 @@ pub struct Workspace {
     pub(crate) next_public_pane_number: usize,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
-    // Floating terminal becomes reachable from input/render/lifecycle tasks after Task 1.
-    #[allow(dead_code)]
     pub(crate) floating_terminal: Option<WorkspaceFloatingTerminal>,
     #[cfg(test)]
     pub(crate) test_runtimes: HashMap<PaneId, TerminalRuntime>,
@@ -301,9 +297,9 @@ impl Workspace {
     }
 }
 
-// Floating-terminal workspace methods are consumed incrementally by later implementation tasks.
-#[allow(dead_code)]
 impl Workspace {
+    // Used by tests now and later render/input tasks as explicit internal floating access.
+    #[allow(dead_code)]
     pub fn floating_terminal(&self) -> Option<&WorkspaceFloatingTerminal> {
         self.floating_terminal.as_ref()
     }
@@ -312,6 +308,8 @@ impl Workspace {
         self.floating_terminal.as_mut()
     }
 
+    // Used by later render/input tasks to gate visible overlay behavior.
+    #[allow(dead_code)]
     pub fn visible_floating_terminal(&self) -> Option<&WorkspaceFloatingTerminal> {
         self.floating_terminal
             .as_ref()
@@ -330,6 +328,8 @@ impl Workspace {
             .map(WorkspaceFloatingTerminal::pane_id)
     }
 
+    // Used by later render/input tasks to resolve only the internal floating pane state.
+    #[allow(dead_code)]
     pub fn floating_terminal_pane_state(&self, pane_id: PaneId) -> Option<&PaneState> {
         self.floating_terminal
             .as_ref()
@@ -337,6 +337,8 @@ impl Workspace {
             .map(WorkspaceFloatingTerminal::pane)
     }
 
+    // Used by later render/input tasks when visibility changes outside toggle path.
+    #[allow(dead_code)]
     pub fn set_floating_terminal_visible(&mut self, visible: bool) {
         if let Some(floating) = &mut self.floating_terminal {
             floating.visible = visible;
@@ -345,6 +347,18 @@ impl Workspace {
 
     pub fn take_floating_terminal(&mut self) -> Option<WorkspaceFloatingTerminal> {
         self.floating_terminal.take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_floating_terminal(&mut self, visible: bool) -> (PaneId, TerminalId) {
+        let pane_id = PaneId::alloc();
+        let terminal_id = TerminalId::alloc();
+        self.floating_terminal = Some(WorkspaceFloatingTerminal {
+            pane_id,
+            pane: PaneState::new(terminal_id.clone()),
+            visible,
+        });
+        (pane_id, terminal_id)
     }
 
     #[allow(clippy::too_many_arguments)]
