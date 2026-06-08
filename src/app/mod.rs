@@ -468,6 +468,7 @@ impl App {
                 mobile_header_rect: Rect::default(),
                 mobile_menu_hit_area: Rect::default(),
                 toast_hit_area: Rect::default(),
+                floating_terminal: None,
                 pane_infos: Vec::new(),
                 split_borders: Vec::new(),
             },

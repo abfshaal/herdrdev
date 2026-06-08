@@ -1,7 +1,8 @@
 use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
-    text::Span,
+    text::{Line, Span},
+    widgets::Paragraph,
     Frame,
 };
 
@@ -37,13 +38,14 @@ use self::mobile::{
 use self::navigator::render_navigator_overlay;
 pub(crate) use self::onboarding::onboarding_welcome_continue_rect;
 use self::onboarding::render_onboarding_overlay;
-use self::panes::{compute_pane_infos, render_panes, resize_tab_panes};
+use self::panes::{compute_pane_infos, render_panes, resize_tab_panes, stable_scrollbar_gutter};
 pub(crate) use self::release_notes::{
     product_announcement_display_lines, release_notes_close_button_rect,
     release_notes_display_lines, release_notes_wrapped_line_count, PRODUCT_ANNOUNCEMENT_MODAL_SIZE,
     RELEASE_NOTES_MODAL_SIZE,
 };
 use self::release_notes::{render_product_announcement_overlay, render_release_notes_overlay};
+use self::scrollbar::render_pane_scrollbar;
 pub(crate) use self::scrollbar::{
     pane_scrollbar_rect, release_notes_scrollbar_rect, scrollbar_offset_from_drag_row,
     scrollbar_offset_from_row, scrollbar_thumb_grab_offset, should_show_scrollbar,
@@ -55,6 +57,7 @@ use self::status::{
     toast_notification_rect,
 };
 use self::tabs::render_tab_bar;
+use self::widgets::render_panel_shell;
 pub(crate) use self::{
     dialogs::{
         confirm_close_button_rects, confirm_close_popup_rect, new_linked_worktree_button_rects,
@@ -74,6 +77,7 @@ pub(crate) use self::{
         WorkspaceListEntry,
     },
 };
+
 pub(crate) use self::{
     keybind_help::keybind_help_lines,
     mobile::{
@@ -84,8 +88,9 @@ pub(crate) use self::{
     tabs::compute_tab_bar_view,
     widgets::{centered_popup_rect, modal_stack_areas},
 };
-use crate::app::state::ViewLayout;
+use crate::app::state::{FloatingTerminalView, ViewLayout};
 use crate::app::{AppState, Mode};
+use crate::layout::PaneInfo;
 use crate::terminal::TerminalRuntimeRegistry;
 
 const COLLAPSED_WIDTH: u16 = 4; // num + space + dot + separator
@@ -162,6 +167,78 @@ fn resize_background_tab_panes_to_terminal_area(
             }
             resize_tab_panes(app, terminal_runtimes, tab, terminal_area, cell_size);
         }
+    }
+}
+
+pub(crate) fn floating_terminal_panel_rect(terminal_area: Rect) -> Option<Rect> {
+    let width = terminal_area.width.saturating_mul(4) / 5;
+    let height = terminal_area.height.saturating_mul(7) / 10;
+    if width < 3 || height < 3 {
+        return None;
+    }
+
+    let x = terminal_area.x + (terminal_area.width.saturating_sub(width)) / 2;
+    let y = terminal_area.y + (terminal_area.height.saturating_sub(height)) / 2;
+    Some(Rect::new(
+        x,
+        y,
+        width.min(terminal_area.width),
+        height.min(terminal_area.height),
+    ))
+}
+
+fn compute_floating_terminal_view(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    terminal_area: Rect,
+) -> Option<FloatingTerminalView> {
+    let ws = app.active.and_then(|idx| app.workspaces.get(idx))?;
+    let floating = ws.visible_floating_terminal()?;
+    let rect = floating_terminal_panel_rect(terminal_area)?;
+    let panel_inner = ratatui::widgets::Block::default()
+        .borders(ratatui::widgets::Borders::ALL)
+        .inner(rect);
+    if panel_inner.width == 0 || panel_inner.height == 0 {
+        return None;
+    }
+
+    let mut inner_rect = panel_inner;
+    let mut scrollbar_rect = None;
+    if let Some(rt) = terminal_runtimes.get(floating.terminal_id()) {
+        (inner_rect, scrollbar_rect) = stable_scrollbar_gutter(rt, panel_inner);
+        if inner_rect.width == 0 || inner_rect.height == 0 {
+            return None;
+        }
+    }
+
+    Some(FloatingTerminalView {
+        pane_id: floating.pane_id(),
+        terminal_id: floating.terminal_id().clone(),
+        rect,
+        inner_rect,
+        scrollbar_rect,
+    })
+}
+
+fn resize_floating_terminal(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    floating: &FloatingTerminalView,
+    cell_size: crate::kitty_graphics::HostCellSize,
+) {
+    if app
+        .direct_attach_resize_locks
+        .contains(&floating.terminal_id)
+    {
+        return;
+    }
+    if let Some(rt) = terminal_runtimes.get(&floating.terminal_id) {
+        rt.resize(
+            floating.inner_rect.height,
+            floating.inner_rect.width,
+            cell_size.width_px,
+            cell_size.height_px,
+        );
     }
 }
 
@@ -257,6 +334,13 @@ fn compute_view_internal(
         .map(|toast| toast_notification_rect(terminal_area, toast, app.config_diagnostic.is_some()))
         .unwrap_or_default();
 
+    let floating_terminal = compute_floating_terminal_view(app, terminal_runtimes, terminal_area);
+    if resize_panes {
+        if let Some(floating) = &floating_terminal {
+            resize_floating_terminal(app, terminal_runtimes, floating, cell_size);
+        }
+    }
+
     app.view = crate::app::ViewState {
         layout: ViewLayout::Desktop,
         sidebar_rect: sidebar_area,
@@ -270,6 +354,7 @@ fn compute_view_internal(
         mobile_header_rect: Rect::default(),
         mobile_menu_hit_area: Rect::default(),
         toast_hit_area,
+        floating_terminal,
         pane_infos,
         split_borders,
     };
@@ -326,6 +411,13 @@ fn compute_mobile_view(
         .map(|_| mobile_toast_banner_rect(area, app.config_diagnostic.is_some()))
         .unwrap_or_default();
 
+    let floating_terminal = compute_floating_terminal_view(app, terminal_runtimes, terminal_area);
+    if resize_panes {
+        if let Some(floating) = &floating_terminal {
+            resize_floating_terminal(app, terminal_runtimes, floating, cell_size);
+        }
+    }
+
     app.view = crate::app::ViewState {
         layout: ViewLayout::Mobile,
         sidebar_rect: Rect::default(),
@@ -339,6 +431,7 @@ fn compute_mobile_view(
         mobile_header_rect: header_rect,
         mobile_menu_hit_area: header_hits.menu,
         toast_hit_area,
+        floating_terminal,
         pane_infos,
         split_borders,
     };
@@ -374,6 +467,7 @@ pub fn render_with_runtime_registry(
 
     // Ambient notifications sit above panes, but below interactive overlays.
     render_notifications(app, frame, terminal_area);
+    render_floating_terminal(app, terminal_runtimes, frame);
 
     match app.mode {
         Mode::Onboarding => render_onboarding_overlay(app, frame, frame.area()),
@@ -404,6 +498,46 @@ pub fn render_with_runtime_registry(
         Mode::Navigator => render_navigator_overlay(app, terminal_runtimes, frame),
         Mode::Terminal => {}
     }
+}
+
+fn render_floating_terminal(
+    app: &AppState,
+    terminal_runtimes: &TerminalRuntimeRegistry,
+    frame: &mut Frame,
+) {
+    let Some(view) = &app.view.floating_terminal else {
+        return;
+    };
+    let Some(rt) = terminal_runtimes.get(&view.terminal_id) else {
+        return;
+    };
+
+    if render_panel_shell(frame, view.rect, app.palette.accent, app.palette.panel_bg).is_none() {
+        return;
+    }
+    if view.rect.width > 4 {
+        let title_width = view.rect.width.saturating_sub(4);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " Floating terminal ",
+                Style::default()
+                    .fg(app.palette.text)
+                    .bg(app.palette.panel_bg),
+            ))),
+            Rect::new(view.rect.x + 2, view.rect.y, title_width, 1),
+        );
+    }
+
+    let show_cursor = app.mode == Mode::Terminal && !pane_is_scrolled_back(rt);
+    rt.render(frame, view.inner_rect, show_cursor);
+    let info = PaneInfo {
+        id: view.pane_id,
+        rect: view.rect,
+        inner_rect: view.inner_rect,
+        scrollbar_rect: view.scrollbar_rect,
+        is_focused: app.mode == Mode::Terminal,
+    };
+    render_pane_scrollbar(app, frame, &info, rt);
 }
 
 fn render_notifications(app: &AppState, frame: &mut Frame, terminal_area: Rect) {
@@ -557,6 +691,143 @@ mod tests {
         assert_eq!(app.view.layout, ViewLayout::Mobile);
         assert_eq!(app.view.mobile_header_rect, Rect::new(0, 0, 80, 2));
         assert_eq!(app.view.terminal_area, Rect::new(0, 2, 80, 18));
+    }
+
+    #[test]
+    fn floating_terminal_panel_rect_is_centered_at_target_ratio() {
+        let area = Rect::new(10, 5, 100, 40);
+
+        assert_eq!(
+            floating_terminal_panel_rect(area),
+            Some(Rect::new(20, 11, 80, 28))
+        );
+    }
+
+    #[test]
+    fn floating_terminal_panel_rect_skips_unusable_small_areas() {
+        assert_eq!(floating_terminal_panel_rect(Rect::new(0, 0, 2, 10)), None);
+        assert_eq!(floating_terminal_panel_rect(Rect::new(0, 0, 10, 3)), None);
+    }
+
+    #[test]
+    fn floating_view_requires_active_visible_workspace_terminal() {
+        let mut inactive_visible = Workspace::test_new("inactive");
+        inactive_visible.test_set_floating_terminal(true);
+        let mut active_hidden = Workspace::test_new("active");
+        active_hidden.test_set_floating_terminal(false);
+        let mut app = crate::app::state::AppState::test_new();
+        app.workspaces = vec![active_hidden, inactive_visible];
+        app.active = None;
+
+        compute_view(&mut app, Rect::new(0, 0, 100, 30));
+        assert!(app.view.floating_terminal.is_none());
+
+        app.active = Some(0);
+        compute_view(&mut app, Rect::new(0, 0, 100, 30));
+        assert!(app.view.floating_terminal.is_none());
+
+        app.active = Some(1);
+        compute_view(&mut app, Rect::new(0, 0, 100, 30));
+        assert!(app.view.floating_terminal.is_some());
+    }
+
+    #[tokio::test]
+    async fn floating_runtime_resize_respects_direct_attach_lock() {
+        let mut app = crate::app::state::AppState::test_new();
+        let mut ws = Workspace::test_new("one");
+        let (_, terminal_id) = ws.test_set_floating_terminal(true);
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::Terminal;
+        app.sidebar_collapsed = true;
+        app.direct_attach_resize_locks.insert(terminal_id.clone());
+
+        let mut registry = TerminalRuntimeRegistry::new();
+        registry.insert(
+            terminal_id.clone(),
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(10, 5, b"float"),
+        );
+
+        compute_view_with_runtime_registry(&mut app, &registry, Rect::new(0, 0, 100, 30));
+
+        assert_eq!(
+            registry
+                .get(&terminal_id)
+                .expect("floating runtime")
+                .current_size(),
+            (5, 10)
+        );
+    }
+
+    #[tokio::test]
+    async fn floating_runtime_resizes_to_computed_inner_rect_when_unlocked() {
+        let mut app = crate::app::state::AppState::test_new();
+        let mut ws = Workspace::test_new("one");
+        let (_, terminal_id) = ws.test_set_floating_terminal(true);
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::Terminal;
+        app.sidebar_collapsed = true;
+
+        let mut registry = TerminalRuntimeRegistry::new();
+        registry.insert(
+            terminal_id.clone(),
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(10, 5, b"float"),
+        );
+
+        compute_view_with_runtime_registry(&mut app, &registry, Rect::new(0, 0, 100, 30));
+        let floating = app.view.floating_terminal.as_ref().expect("floating view");
+
+        assert_eq!(
+            registry
+                .get(&terminal_id)
+                .expect("floating runtime")
+                .current_size(),
+            (floating.inner_rect.height, floating.inner_rect.width)
+        );
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_renders_between_panes_and_prefix_overlay() {
+        let mut app = crate::app::state::AppState::test_new();
+        let mut ws = Workspace::test_new("one");
+        let root = ws.tabs[0].root_pane;
+        ws.insert_test_runtime(
+            root,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b"under"),
+        );
+        let (_, terminal_id) = ws.test_set_floating_terminal(true);
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::Prefix;
+        app.sidebar_collapsed = true;
+
+        let mut registry = TerminalRuntimeRegistry::new();
+        registry.insert(
+            terminal_id,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(80, 24, b"float"),
+        );
+        compute_view_with_runtime_registry(&mut app, &registry, Rect::new(0, 0, 100, 30));
+
+        let backend = TestBackend::new(100, 30);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render_with_runtime_registry(&app, &registry, frame))
+            .unwrap();
+        let rendered = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+
+        assert!(rendered.contains("Floating terminal"));
+        assert!(rendered.contains("float"));
+        assert!(rendered.contains("PREFIX"));
     }
 
     #[test]

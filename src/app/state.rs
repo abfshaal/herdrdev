@@ -6,6 +6,7 @@ use ratatui::style::Color;
 use crate::detect::AgentState;
 use crate::layout::{PaneId, PaneInfo, SplitBorder};
 use crate::selection::Selection;
+use crate::terminal::TerminalId;
 
 // ---------------------------------------------------------------------------
 // Selection autoscroll types
@@ -718,6 +719,15 @@ pub enum ViewLayout {
     Mobile,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FloatingTerminalView {
+    pub pane_id: PaneId,
+    pub terminal_id: TerminalId,
+    pub rect: Rect,
+    pub inner_rect: Rect,
+    pub scrollbar_rect: Option<Rect>,
+}
+
 pub struct ViewState {
     pub layout: ViewLayout,
     pub sidebar_rect: Rect,
@@ -731,6 +741,7 @@ pub struct ViewState {
     pub mobile_header_rect: Rect,
     pub mobile_menu_hit_area: Rect,
     pub toast_hit_area: Rect,
+    pub floating_terminal: Option<FloatingTerminalView>,
     pub pane_infos: Vec<PaneInfo>,
     pub split_borders: Vec<SplitBorder>,
 }
@@ -1684,6 +1695,7 @@ impl AppState {
                 mobile_header_rect: Rect::default(),
                 mobile_menu_hit_area: Rect::default(),
                 toast_hit_area: Rect::default(),
+                floating_terminal: None,
                 pane_infos: Vec::new(),
                 split_borders: Vec::new(),
             },
