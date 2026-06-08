@@ -179,6 +179,14 @@ impl App {
             return;
         }
 
+        if self
+            .state
+            .handle_floating_terminal_mouse_capture(&self.terminal_runtimes, mouse)
+        {
+            self.last_pane_click = None;
+            return;
+        }
+
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
             && self.state.on_sidebar_divider(mouse.column, mouse.row)
         {

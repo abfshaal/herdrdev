@@ -1516,11 +1516,25 @@ impl AppState {
                 .is_some_and(crate::pane::InputState::mouse_reporting_enabled)
     }
 
+    pub(crate) fn visible_floating_terminal_requests_mouse_capture_from(
+        &self,
+        terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
+    ) -> bool {
+        self.mode == Mode::Terminal
+            && self
+                .active
+                .and_then(|idx| self.visible_floating_runtime_in_workspace(terminal_runtimes, idx))
+                .and_then(|(_, runtime)| runtime.input_state())
+                .is_some_and(crate::pane::InputState::mouse_reporting_enabled)
+    }
+
     pub(crate) fn should_capture_host_mouse_from(
         &self,
         terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
     ) -> bool {
-        self.mouse_capture || self.focused_pane_requests_mouse_capture_from(terminal_runtimes)
+        self.mouse_capture
+            || self.visible_floating_terminal_requests_mouse_capture_from(terminal_runtimes)
+            || self.focused_pane_requests_mouse_capture_from(terminal_runtimes)
     }
 
     pub fn is_prefix_key(&self, key: crate::input::TerminalKey) -> bool {
@@ -1905,6 +1919,38 @@ mod tests {
             KeyCode::Char('b'),
             KeyModifiers::SHIFT,
         ));
+    }
+
+    #[tokio::test]
+    async fn host_mouse_capture_prefers_visible_floating_runtime_mouse_reporting() {
+        let mut app = AppState::test_new();
+        let mut ws = crate::workspace::Workspace::test_new("test");
+        let tiled_pane = ws.tabs[0].root_pane;
+        let tiled_runtime =
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(80, 20, 0, b"");
+        ws.insert_test_runtime(tiled_pane, tiled_runtime);
+        let (floating_pane, _) = ws.test_set_floating_terminal(true);
+        let floating_runtime = crate::terminal::TerminalRuntime::test_with_scrollback_bytes(
+            60,
+            12,
+            0,
+            b"\x1b[?1002h\x1b[?1006h",
+        );
+        ws.insert_test_runtime(floating_pane, floating_runtime);
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::Terminal;
+        app.mouse_capture = false;
+
+        assert!(
+            app.should_capture_host_mouse_from(&crate::terminal::TerminalRuntimeRegistry::new())
+        );
+
+        app.workspaces[0].set_floating_terminal_visible(false);
+        assert!(
+            !app.should_capture_host_mouse_from(&crate::terminal::TerminalRuntimeRegistry::new())
+        );
     }
 
     #[test]

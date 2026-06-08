@@ -35,6 +35,9 @@ impl AppState {
         if self.mode != Mode::Terminal {
             return;
         }
+        if self.handle_floating_terminal_mouse_capture(terminal_runtimes, mouse) {
+            return;
+        }
         let Some(info) = self.pane_at(mouse.column, mouse.row).cloned() else {
             return;
         };
@@ -62,6 +65,10 @@ impl AppState {
     ) -> Option<SettingsAction> {
         if self.mode == Mode::Onboarding {
             self.handle_onboarding_mouse(mouse);
+            return None;
+        }
+
+        if self.handle_floating_terminal_mouse_capture(terminal_runtimes, mouse) {
             return None;
         }
 
@@ -1424,6 +1431,89 @@ impl AppState {
         }
     }
 
+    pub(crate) fn handle_floating_terminal_mouse_capture(
+        &mut self,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+        mouse: MouseEvent,
+    ) -> bool {
+        if self.mode != Mode::Terminal {
+            return false;
+        }
+        let Some(view) = self.view.floating_terminal.clone() else {
+            return false;
+        };
+        if !self.floating_view_matches_visible_terminal(&view) {
+            return false;
+        }
+
+        self.selection = None;
+        self.selection_autoscroll = None;
+        self.workspace_press = None;
+        self.tab_press = None;
+        self.drag = None;
+
+        if rect_contains(view.inner_rect, mouse.column, mouse.row) {
+            match mouse.kind {
+                MouseEventKind::ScrollUp
+                | MouseEventKind::ScrollDown
+                | MouseEventKind::ScrollLeft
+                | MouseEventKind::ScrollRight => {
+                    self.handle_floating_terminal_wheel(terminal_runtimes, &view, mouse);
+                }
+                MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
+                    let _ = self.forward_floating_mouse_button(terminal_runtimes, &view, mouse);
+                }
+                MouseEventKind::Moved => {
+                    let _ = self.forward_floating_mouse_motion(terminal_runtimes, &view, mouse);
+                }
+            }
+        }
+
+        true
+    }
+
+    fn floating_view_matches_visible_terminal(
+        &self,
+        view: &crate::app::state::FloatingTerminalView,
+    ) -> bool {
+        self.active
+            .and_then(|ws_idx| self.workspaces.get(ws_idx))
+            .and_then(crate::workspace::Workspace::visible_floating_terminal)
+            .is_some_and(|floating| {
+                floating.pane_id() == view.pane_id && floating.terminal_id() == &view.terminal_id
+            })
+    }
+
+    fn floating_runtime_for_view<'a>(
+        &'a self,
+        terminal_runtimes: &'a TerminalRuntimeRegistry,
+        view: &crate::app::state::FloatingTerminalView,
+    ) -> Option<&'a crate::terminal::TerminalRuntime> {
+        let ws_idx = self.active?;
+        let (pane_id, runtime) =
+            self.visible_floating_runtime_in_workspace(terminal_runtimes, ws_idx)?;
+        (pane_id == view.pane_id).then_some(runtime)
+    }
+
+    fn handle_floating_terminal_wheel(
+        &self,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+        view: &crate::app::state::FloatingTerminalView,
+        mouse: MouseEvent,
+    ) {
+        if self.forward_floating_wheel(terminal_runtimes, view, mouse) {
+            return;
+        }
+        let Some(rt) = self.floating_runtime_for_view(terminal_runtimes, view) else {
+            return;
+        };
+        match mouse.kind {
+            MouseEventKind::ScrollUp => rt.scroll_up(self.mouse_scroll_lines),
+            MouseEventKind::ScrollDown => rt.scroll_down(self.mouse_scroll_lines),
+            _ => {}
+        }
+    }
+
     pub(super) fn handle_terminal_wheel(
         &mut self,
         terminal_runtimes: &TerminalRuntimeRegistry,
@@ -1469,6 +1559,85 @@ impl AppState {
                     MouseEventKind::ScrollDown => rt.scroll_down(lines_per_notch),
                     _ => {}
                 }
+            }
+        }
+    }
+
+    fn forward_floating_mouse_button(
+        &self,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+        view: &crate::app::state::FloatingTerminalView,
+        mouse: MouseEvent,
+    ) -> bool {
+        let Some(rt) = self.floating_runtime_for_view(terminal_runtimes, view) else {
+            return false;
+        };
+        let column = mouse.column.saturating_sub(view.inner_rect.x);
+        let row = mouse.row.saturating_sub(view.inner_rect.y);
+        let Some(bytes) = rt.encode_mouse_button(mouse.kind, column, row, mouse.modifiers) else {
+            return false;
+        };
+        rt.scroll_reset();
+        if let Err(err) = rt.try_send_bytes(Bytes::from(bytes)) {
+            warn!(err = %err, kind = ?mouse.kind, "failed to forward floating terminal mouse button event");
+        }
+        true
+    }
+
+    fn forward_floating_mouse_motion(
+        &self,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+        view: &crate::app::state::FloatingTerminalView,
+        mouse: MouseEvent,
+    ) -> bool {
+        let Some(rt) = self.floating_runtime_for_view(terminal_runtimes, view) else {
+            return false;
+        };
+        let column = mouse.column.saturating_sub(view.inner_rect.x);
+        let row = mouse.row.saturating_sub(view.inner_rect.y);
+        let Some(bytes) = rt.encode_mouse_motion(mouse.kind, column, row, mouse.modifiers) else {
+            return false;
+        };
+        if let Err(err) = rt.try_send_bytes(Bytes::from(bytes)) {
+            warn!(err = %err, kind = ?mouse.kind, "failed to forward floating terminal mouse motion event");
+        }
+        true
+    }
+
+    fn forward_floating_wheel(
+        &self,
+        terminal_runtimes: &TerminalRuntimeRegistry,
+        view: &crate::app::state::FloatingTerminalView,
+        mouse: MouseEvent,
+    ) -> bool {
+        let Some(rt) = self.floating_runtime_for_view(terminal_runtimes, view) else {
+            return false;
+        };
+        match rt.wheel_routing() {
+            Some(crate::pane::WheelRouting::HostScroll) | None => false,
+            Some(crate::pane::WheelRouting::MouseReport) => {
+                rt.scroll_reset();
+                let column = mouse.column.saturating_sub(view.inner_rect.x);
+                let row = mouse.row.saturating_sub(view.inner_rect.y);
+                let Some(bytes) = rt.encode_mouse_wheel(mouse.kind, column, row, mouse.modifiers)
+                else {
+                    warn!(kind = ?mouse.kind, "failed to encode floating terminal mouse wheel event");
+                    return true;
+                };
+                if let Err(err) = rt.try_send_bytes(Bytes::from(bytes)) {
+                    warn!(err = %err, "failed to forward floating terminal mouse wheel event");
+                }
+                true
+            }
+            Some(crate::pane::WheelRouting::AlternateScroll) => {
+                rt.scroll_reset();
+                let Some(bytes) = rt.encode_alternate_scroll(mouse.kind) else {
+                    return true;
+                };
+                if let Err(err) = rt.try_send_bytes(Bytes::from(bytes)) {
+                    warn!(err = %err, "failed to forward floating terminal alternate-scroll key");
+                }
+                true
             }
         }
     }
@@ -1751,6 +1920,272 @@ mod tests {
             .and_then(crate::terminal::TerminalRuntime::scroll_metrics)
             .expect("scroll metrics after wheel");
         assert_eq!(metrics.offset_from_bottom, 7);
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_forwards_inside_button_event() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let (floating_pane, _) = ws.test_set_floating_terminal(true);
+        let (runtime, mut input_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                60,
+                12,
+                0,
+                b"\x1b[?1002h\x1b[?1006h",
+                4,
+            );
+        ws.insert_test_runtime(floating_pane, runtime);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 120, 40));
+        let floating = app
+            .state
+            .view
+            .floating_terminal
+            .clone()
+            .expect("floating view");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            floating.inner_rect.x + 2,
+            floating.inner_rect.y + 3,
+        ));
+
+        assert_eq!(
+            input_rx.try_recv().expect("forwarded floating mouse down"),
+            Bytes::from_static(b"\x1b[<0;3;4M")
+        );
+        assert!(input_rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_wheel_uses_runtime_routing() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let (floating_pane, _) = ws.test_set_floating_terminal(true);
+        let runtime = crate::terminal::TerminalRuntime::test_with_scrollback_bytes(
+            60,
+            12,
+            16 * 1024,
+            &numbered_lines_bytes(64),
+        );
+        ws.insert_test_runtime(floating_pane, runtime);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.mouse_scroll_lines = 5;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 120, 40));
+        let floating = app
+            .state
+            .view
+            .floating_terminal
+            .clone()
+            .expect("floating view");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::ScrollUp,
+            floating.inner_rect.x + 1,
+            floating.inner_rect.y + 1,
+        ));
+
+        let metrics = app
+            .state
+            .visible_floating_runtime_in_workspace(&app.terminal_runtimes, 0)
+            .and_then(|(_, runtime)| runtime.scroll_metrics())
+            .expect("floating scroll metrics");
+        assert_eq!(metrics.offset_from_bottom, 5);
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_consumes_outside_click_without_switching_tabs() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        ws.test_add_tab(Some("second"));
+        ws.test_set_floating_terminal(true);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 120, 40));
+        let second_tab = app.state.view.tab_hit_areas[1];
+        assert_eq!(app.state.workspaces[0].active_tab_index(), 0);
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            second_tab.x,
+            second_tab.y,
+        ));
+        app.handle_mouse(mouse(
+            MouseEventKind::Up(MouseButton::Left),
+            second_tab.x,
+            second_tab.y,
+        ));
+
+        assert_eq!(app.state.workspaces[0].active_tab_index(), 0);
+        assert_eq!(app.state.mode, Mode::Terminal);
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_consumes_border_click() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let tiled_pane = ws.tabs[0].root_pane;
+        let (tiled_runtime, mut tiled_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                80,
+                20,
+                0,
+                b"\x1b[?1002h\x1b[?1006h",
+                4,
+            );
+        ws.insert_test_runtime(tiled_pane, tiled_runtime);
+        ws.test_set_floating_terminal(true);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 120, 40));
+        let floating = app
+            .state
+            .view
+            .floating_terminal
+            .clone()
+            .expect("floating view");
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            floating.rect.x,
+            floating.rect.y,
+        ));
+
+        assert!(tiled_rx.try_recv().is_err());
+        assert_eq!(app.state.workspaces[0].focused_pane_id(), Some(tiled_pane));
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_consumes_sidebar_divider_double_click() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let (floating_pane, _) = ws.test_set_floating_terminal(true);
+        ws.insert_test_runtime(
+            floating_pane,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(60, 12, b"float"),
+        );
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.default_sidebar_width = 26;
+        app.state.sidebar_width = 30;
+        crate::ui::compute_view(&mut app.state, Rect::new(0, 0, 120, 40));
+
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 25, 5));
+        app.handle_mouse(mouse(MouseEventKind::Up(MouseButton::Left), 25, 5));
+        app.handle_mouse(mouse(MouseEventKind::Down(MouseButton::Left), 25, 5));
+
+        assert_eq!(app.state.sidebar_width, 30);
+        assert!(!app.state.session_dirty);
+    }
+
+    #[tokio::test]
+    async fn stale_floating_view_does_not_intercept_mouse_after_hide() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let tiled_pane = ws.tabs[0].root_pane;
+        let pane_infos = ws.tabs[0].layout.panes(Rect::new(26, 2, 80, 18));
+        let info = pane_infos[0].clone();
+        let (tiled_runtime, mut tiled_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                info.inner_rect.width,
+                info.inner_rect.height,
+                0,
+                b"\x1b[?1002h\x1b[?1006h",
+                4,
+            );
+        ws.insert_test_runtime(tiled_pane, tiled_runtime);
+        ws.test_set_floating_terminal(true);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.view.pane_infos = pane_infos;
+        app.state.view.floating_terminal = Some(crate::app::state::FloatingTerminalView {
+            pane_id: app.state.workspaces[0].floating_terminal_pane_id().unwrap(),
+            terminal_id: app.state.workspaces[0]
+                .floating_terminal_id()
+                .unwrap()
+                .clone(),
+            rect: Rect::new(10, 4, 80, 20),
+            inner_rect: Rect::new(11, 5, 78, 18),
+            scrollbar_rect: None,
+        });
+        app.state.workspaces[0].set_floating_terminal_visible(false);
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            info.inner_rect.x + 2,
+            info.inner_rect.y + 3,
+        ));
+
+        assert_eq!(
+            tiled_rx.try_recv().expect("forwarded tiled mouse down"),
+            Bytes::from_static(b"\x1b[<0;3;4M")
+        );
+    }
+
+    #[tokio::test]
+    async fn hidden_floating_terminal_does_not_intercept_mouse() {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let tiled_pane = ws.tabs[0].root_pane;
+        let pane_infos = ws.tabs[0].layout.panes(Rect::new(26, 2, 80, 18));
+        let info = pane_infos[0].clone();
+        let (tiled_runtime, mut tiled_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                info.inner_rect.width,
+                info.inner_rect.height,
+                0,
+                b"\x1b[?1002h\x1b[?1006h",
+                4,
+            );
+        ws.insert_test_runtime(tiled_pane, tiled_runtime);
+        let (floating_pane, _) = ws.test_set_floating_terminal(false);
+        let (floating_runtime, mut floating_rx) =
+            crate::terminal::TerminalRuntime::test_with_channel_and_scrollback_bytes(
+                60,
+                12,
+                0,
+                b"\x1b[?1002h\x1b[?1006h",
+                4,
+            );
+        ws.insert_test_runtime(floating_pane, floating_runtime);
+
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.view.pane_infos = pane_infos;
+
+        app.handle_mouse(mouse(
+            MouseEventKind::Down(MouseButton::Left),
+            info.inner_rect.x + 2,
+            info.inner_rect.y + 3,
+        ));
+
+        assert_eq!(
+            tiled_rx.try_recv().expect("forwarded tiled mouse down"),
+            Bytes::from_static(b"\x1b[<0;3;4M")
+        );
+        assert!(floating_rx.try_recv().is_err());
     }
 
     #[tokio::test]
