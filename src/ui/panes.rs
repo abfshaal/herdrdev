@@ -323,7 +323,11 @@ pub(super) fn render_panes(
     }
 }
 
-fn render_copy_mode_line_jump_labels(app: &AppState, frame: &mut Frame, info: &PaneInfo) {
+pub(super) fn render_copy_mode_line_jump_labels(
+    app: &AppState,
+    frame: &mut Frame,
+    info: &PaneInfo,
+) {
     if app.mode != Mode::Copy {
         return;
     }
@@ -369,7 +373,7 @@ fn render_copy_mode_line_jump_labels(app: &AppState, frame: &mut Frame, info: &P
     }
 }
 
-fn render_copy_mode_cursor(app: &AppState, frame: &mut Frame, info: &PaneInfo) {
+pub(super) fn render_copy_mode_cursor(app: &AppState, frame: &mut Frame, info: &PaneInfo) {
     if app.mode != Mode::Copy {
         return;
     }

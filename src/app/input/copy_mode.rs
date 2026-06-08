@@ -10,6 +10,7 @@ use crate::{
         App, AppState, Mode,
     },
     input::TerminalKey,
+    layout::PaneInfo,
     selection::Selection,
     terminal::TerminalRuntimeRegistry,
 };
@@ -35,18 +36,58 @@ impl App {
 }
 
 impl AppState {
+    fn visible_floating_copy_mode_view(
+        &self,
+        pane_id: Option<crate::layout::PaneId>,
+    ) -> Option<&crate::app::state::FloatingTerminalView> {
+        let ws = self.active.and_then(|idx| self.workspaces.get(idx))?;
+        let floating = ws.visible_floating_terminal()?;
+        let view = self.view.floating_terminal.as_ref()?;
+        if view.pane_id != floating.pane_id() || view.terminal_id != *floating.terminal_id() {
+            return None;
+        }
+        if pane_id.is_some_and(|pane_id| pane_id != view.pane_id) {
+            return None;
+        }
+        Some(view)
+    }
+
+    fn floating_copy_mode_pane_info(
+        &self,
+        view: &crate::app::state::FloatingTerminalView,
+    ) -> PaneInfo {
+        PaneInfo {
+            id: view.pane_id,
+            rect: view.rect,
+            inner_rect: view.inner_rect,
+            scrollbar_rect: view.scrollbar_rect,
+            is_focused: matches!(self.mode, Mode::Terminal | Mode::Prefix | Mode::Copy),
+        }
+    }
+
+    fn copy_mode_pane_info(&self, pane_id: crate::layout::PaneId) -> Option<PaneInfo> {
+        if let Some(view) = self.visible_floating_copy_mode_view(Some(pane_id)) {
+            return Some(self.floating_copy_mode_pane_info(view));
+        }
+        self.pane_info_by_id(pane_id).cloned()
+    }
+
+    fn copy_mode_target(&self) -> Option<(usize, crate::layout::PaneId, PaneInfo)> {
+        let ws_idx = self.active?;
+        if let Some(view) = self.visible_floating_copy_mode_view(None) {
+            return Some((
+                ws_idx,
+                view.pane_id,
+                self.floating_copy_mode_pane_info(view),
+            ));
+        }
+        let pane_id = self.workspaces.get(ws_idx)?.focused_pane_id()?;
+        let info = self.copy_mode_pane_info(pane_id)?;
+        Some((ws_idx, pane_id, info))
+    }
+
     pub(crate) fn enter_copy_mode(&mut self, terminal_runtimes: &TerminalRuntimeRegistry) {
-        let Some(ws_idx) = self.active else {
-            return;
-        };
-        let Some(pane_id) = self
-            .workspaces
-            .get(ws_idx)
-            .and_then(|ws| ws.focused_pane_id())
-        else {
-            return;
-        };
-        let Some(info) = self.pane_info_by_id(pane_id).cloned() else {
+        let Some((ws_idx, pane_id, info)) = self.copy_mode_target() else {
             return;
         };
         if info.inner_rect.width == 0 || info.inner_rect.height == 0 {
@@ -198,7 +239,7 @@ impl AppState {
         let Some(copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id).cloned() else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             return;
         };
         if copy_mode.cursor_row >= info.inner_rect.height
@@ -223,7 +264,7 @@ impl AppState {
         let Some(mut copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id) else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             return;
         };
         let end_col = info.inner_rect.width.saturating_sub(1);
@@ -244,7 +285,7 @@ impl AppState {
             return;
         };
         if self
-            .pane_info_by_id(copy_mode.pane_id)
+            .copy_mode_pane_info(copy_mode.pane_id)
             .is_none_or(|info| info.inner_rect.height == 0)
         {
             return;
@@ -278,7 +319,7 @@ impl AppState {
         let Some(copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id) else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             self.exit_copy_mode(terminal_runtimes, false);
             return;
         };
@@ -325,7 +366,7 @@ impl AppState {
         let Some(mut copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id).cloned() else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             self.exit_copy_mode(terminal_runtimes, false);
             return;
         };
@@ -351,7 +392,7 @@ impl AppState {
         let Some(mut copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id).cloned() else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             self.exit_copy_mode(terminal_runtimes, false);
             return;
         };
@@ -399,7 +440,7 @@ impl AppState {
         let Some(mut copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id).cloned() else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             self.exit_copy_mode(terminal_runtimes, false);
             return;
         };
@@ -467,7 +508,7 @@ impl AppState {
         let Some(mut copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id) else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             self.exit_copy_mode(terminal_runtimes, false);
             return;
         };
@@ -481,7 +522,7 @@ impl AppState {
         let Some(mut copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id) else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             self.exit_copy_mode(terminal_runtimes, false);
             return;
         };
@@ -515,7 +556,7 @@ impl AppState {
         let Some(mut copy_mode) = self.copy_mode else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id) else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             self.exit_copy_mode(terminal_runtimes, false);
             return;
         };
@@ -536,7 +577,7 @@ impl AppState {
             return;
         };
         let Some(pane_height) = self
-            .pane_info_by_id(copy_mode.pane_id)
+            .copy_mode_pane_info(copy_mode.pane_id)
             .map(|info| info.inner_rect.height)
         else {
             self.exit_copy_mode(terminal_runtimes, false);
@@ -591,7 +632,7 @@ impl AppState {
     ) -> Option<String> {
         let copy_mode = self.copy_mode?;
         let ws_idx = self.active?;
-        let info = self.pane_info_by_id(copy_mode.pane_id)?;
+        let info = self.copy_mode_pane_info(copy_mode.pane_id)?;
         if viewport_row >= info.inner_rect.height || info.inner_rect.width == 0 {
             return None;
         }
@@ -614,7 +655,7 @@ impl AppState {
         let Some(selection) = copy_mode.selection else {
             return;
         };
-        let Some(info) = self.pane_info_by_id(copy_mode.pane_id).cloned() else {
+        let Some(info) = self.copy_mode_pane_info(copy_mode.pane_id) else {
             return;
         };
         match selection {
@@ -828,6 +869,35 @@ mod tests {
         })
     }
 
+    fn app_with_floating_copy_screen() -> (App, crate::layout::PaneId, crate::layout::PaneId) {
+        let mut app = app_for_mouse_test();
+        let mut ws = Workspace::test_new("test");
+        let tiled_pane = ws.tabs[0].root_pane;
+        let tiled_infos = ws.tabs[0].layout.panes(Rect::new(0, 0, 20, 5));
+        ws.tabs[0].runtimes.insert(
+            tiled_pane,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(20, 5, b"tiled\n"),
+        );
+        let (floating_pane, floating_terminal_id) = ws.test_set_floating_terminal(true);
+        ws.insert_test_runtime(
+            floating_pane,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(10, 4, b"float\n"),
+        );
+        app.state.workspaces = vec![ws];
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+        app.state.view.pane_infos = tiled_infos;
+        app.state.view.floating_terminal = Some(crate::app::state::FloatingTerminalView {
+            pane_id: floating_pane,
+            terminal_id: floating_terminal_id,
+            rect: Rect::new(5, 1, 12, 6),
+            inner_rect: Rect::new(6, 2, 10, 4),
+            scrollbar_rect: None,
+        });
+        (app, tiled_pane, floating_pane)
+    }
+
     fn copy_mode_clipboard_text(app: &mut App) -> String {
         match app.event_rx.try_recv().expect("clipboard event") {
             AppEvent::ClipboardWrite { content } => {
@@ -872,6 +942,24 @@ mod tests {
         app.state.enter_copy_mode(&app.terminal_runtimes);
         assert_eq!(app.state.mode, Mode::Copy);
         assert_eq!(app.state.copy_mode.expect("copy mode").pane_id, pane_id);
+    }
+
+    #[tokio::test]
+    async fn enter_copy_mode_prefers_visible_floating_terminal() {
+        let (mut app, tiled_pane, floating_pane) = app_with_floating_copy_screen();
+
+        app.state.enter_copy_mode(&app.terminal_runtimes);
+
+        assert_eq!(app.state.mode, Mode::Copy);
+        let copy_mode = app.state.copy_mode.expect("copy mode");
+        assert_ne!(copy_mode.pane_id, tiled_pane);
+        assert_eq!(copy_mode.pane_id, floating_pane);
+        assert_eq!(
+            app.state
+                .copy_mode_visible_row_text(&app.terminal_runtimes, 0)
+                .as_deref(),
+            Some("float")
+        );
     }
 
     #[tokio::test]

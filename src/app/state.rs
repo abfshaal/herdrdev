@@ -1571,7 +1571,12 @@ impl AppState {
         {
             return Some(runtime);
         }
-        let terminal_id = self.workspaces.get(ws_idx)?.terminal_id(pane_id)?;
+        let ws = self.workspaces.get(ws_idx)?;
+        let terminal_id = ws.terminal_id(pane_id).or_else(|| {
+            ws.visible_floating_terminal()
+                .filter(|floating| floating.pane_id() == pane_id)
+                .map(|floating| floating.terminal_id())
+        })?;
         terminal_runtimes.get(terminal_id)
     }
 

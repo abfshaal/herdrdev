@@ -38,7 +38,10 @@ use self::mobile::{
 use self::navigator::render_navigator_overlay;
 pub(crate) use self::onboarding::onboarding_welcome_continue_rect;
 use self::onboarding::render_onboarding_overlay;
-use self::panes::{compute_pane_infos, render_panes, resize_tab_panes, stable_scrollbar_gutter};
+use self::panes::{
+    compute_pane_infos, render_copy_mode_cursor, render_copy_mode_line_jump_labels, render_panes,
+    resize_tab_panes, stable_scrollbar_gutter,
+};
 pub(crate) use self::release_notes::{
     product_announcement_display_lines, release_notes_close_button_rect,
     release_notes_display_lines, release_notes_wrapped_line_count, PRODUCT_ANNOUNCEMENT_MODAL_SIZE,
@@ -538,6 +541,8 @@ fn render_floating_terminal(
         is_focused: app.mode == Mode::Terminal,
     };
     render_pane_scrollbar(app, frame, &info, rt);
+    render_copy_mode_line_jump_labels(app, frame, &info);
+    render_copy_mode_cursor(app, frame, &info);
 }
 
 fn render_notifications(app: &AppState, frame: &mut Frame, terminal_area: Rect) {
