@@ -125,3 +125,48 @@ fn agent_not_found(id: String, target: &str) -> String {
         format!("agent target {target} not found"),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        api::schema::{ResponseResult, SuccessResponse},
+        config::Config,
+        detect::{Agent, AgentState},
+        workspace::Workspace,
+    };
+
+    #[test]
+    fn api_agent_list_excludes_floating_terminal() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            true,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![Workspace::test_new("one")];
+        app.state.ensure_test_terminals();
+        let (floating_pane, floating_terminal) =
+            app.state.workspaces[0].test_set_floating_terminal(true);
+        let cwd = app.state.workspaces[0].resolved_identity_cwd().unwrap();
+        let mut terminal = crate::terminal::TerminalState::new(floating_terminal.clone(), cwd);
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Working);
+        app.state
+            .terminals
+            .insert(floating_terminal.clone(), terminal);
+
+        let response = app.handle_agent_list("req".into());
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let ResponseResult::AgentList { agents } = success.result else {
+            panic!("expected agent list response");
+        };
+
+        assert!(agents.is_empty());
+        assert_eq!(app.public_pane_id(0, floating_pane), None);
+        assert!(app
+            .agent_info_for_target(&floating_terminal.to_string())
+            .is_err());
+    }
+}

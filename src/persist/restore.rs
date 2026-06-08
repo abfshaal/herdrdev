@@ -846,6 +846,63 @@ mod tests {
         assert_eq!(restored_worktree_space_membership(Some(membership)), None);
     }
 
+    #[tokio::test]
+    async fn restore_current_snapshot_starts_without_floating_terminal() {
+        let snapshot = SessionSnapshot {
+            version: super::super::snapshot::SNAPSHOT_VERSION,
+            workspaces: vec![WorkspaceSnapshot {
+                id: Some("wtest".into()),
+                custom_name: Some("test".into()),
+                identity_cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
+                worktree_space: None,
+                tabs: vec![TabSnapshot {
+                    custom_name: None,
+                    layout: LayoutSnapshot::Pane(0),
+                    panes: HashMap::from([(
+                        0,
+                        super::super::snapshot::PaneSnapshot {
+                            cwd: std::env::current_dir().unwrap_or_else(|_| "/".into()),
+                            label: None,
+                            agent_name: None,
+                            agent_session: None,
+                            launch_argv: None,
+                        },
+                    )]),
+                    zoomed: false,
+                    focused: Some(0),
+                    root_pane: Some(0),
+                }],
+                active_tab: 0,
+            }],
+            active: Some(0),
+            selected: 0,
+            agent_panel_scope: crate::app::state::AgentPanelScope::CurrentWorkspace,
+            sidebar_width: None,
+            sidebar_section_split: None,
+            collapsed_space_keys: std::collections::HashSet::new(),
+        };
+        let (events, _) = mpsc::channel(4);
+        let (workspaces, _terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            "/bin/sh",
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(AtomicBool::new(false)),
+        );
+
+        for (_, runtime) in runtimes {
+            runtime.shutdown();
+        }
+        assert_eq!(workspaces.len(), 1);
+        assert!(workspaces[0].floating_terminal().is_none());
+    }
+
     #[test]
     fn restore_plan_respects_opt_in_and_allowlist() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {

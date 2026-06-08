@@ -556,6 +556,40 @@ mod tests {
     }
 
     #[test]
+    fn api_pane_list_excludes_floating_terminal() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            true,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![Workspace::test_new("one")];
+        app.state.ensure_test_terminals();
+        let (floating_pane, floating_terminal) =
+            app.state.workspaces[0].test_set_floating_terminal(true);
+        let cwd = app.state.workspaces[0].resolved_identity_cwd().unwrap();
+        app.state.terminals.insert(
+            floating_terminal.clone(),
+            crate::terminal::TerminalState::new(floating_terminal.clone(), cwd),
+        );
+
+        let response = app.handle_pane_list("req".into(), PaneListParams { workspace_id: None });
+        let success: SuccessResponse = serde_json::from_str(&response).unwrap();
+        let crate::api::schema::ResponseResult::PaneList { panes } = success.result else {
+            panic!("expected pane list response");
+        };
+
+        assert_eq!(panes.len(), 1);
+        assert!(panes
+            .iter()
+            .all(|pane| pane.terminal_id != floating_terminal.to_string()));
+        assert_eq!(app.public_pane_id(0, floating_pane), None);
+        assert_eq!(app.pane_info(0, floating_pane), None);
+    }
+
+    #[test]
     fn api_pane_close_closes_linked_worktree_workspace_only() {
         let mut app = app_with_linked_worktree();
         let pane_id = app.state.workspaces[0].tabs[0].root_pane;

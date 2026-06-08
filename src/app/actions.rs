@@ -3057,6 +3057,48 @@ mod tests {
     }
 
     #[test]
+    fn navigator_rows_exclude_floating_terminal_even_with_terminal_state() {
+        let mut state = app_with_workspaces(&["one"]);
+        let (floating_pane, floating_terminal) = add_test_floating_terminal(&mut state, 0, true);
+        state
+            .terminals
+            .get_mut(&floating_terminal)
+            .unwrap()
+            .set_detected_state(Some(Agent::Claude), AgentState::Working);
+
+        state.open_navigator();
+        let rows = state.navigator_rows();
+
+        assert!(!rows.iter().any(|row| matches!(
+            row.target,
+            crate::app::state::NavigatorTarget::Pane { pane_id, .. } if pane_id == floating_pane
+        )));
+        assert!(!rows
+            .iter()
+            .any(|row| row.search_text.contains(&floating_terminal.to_string())));
+    }
+
+    #[test]
+    fn agent_picker_rows_exclude_floating_terminal_even_with_agent_state() {
+        let mut state = app_with_workspaces(&["one"]);
+        let (floating_pane, floating_terminal) = add_test_floating_terminal(&mut state, 0, true);
+        state
+            .terminals
+            .get_mut(&floating_terminal)
+            .unwrap()
+            .set_detected_state(Some(Agent::Claude), AgentState::Working);
+
+        state.open_agent_picker_from(&crate::terminal::TerminalRuntimeRegistry::new());
+        let rows = state.navigator_rows();
+
+        assert!(rows.is_empty());
+        assert!(!rows.iter().any(|row| matches!(
+            row.target,
+            crate::app::state::NavigatorTarget::Pane { pane_id, .. } if pane_id == floating_pane
+        )));
+    }
+
+    #[test]
     fn space_picker_rows_only_show_workspaces_and_search_is_focused() {
         let mut state = app_with_workspaces(&["one", "two"]);
         state.workspaces[1].test_add_tab(Some("tests"));

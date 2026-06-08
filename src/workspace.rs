@@ -959,6 +959,24 @@ mod tests {
     }
 
     #[test]
+    fn floating_terminal_has_no_public_pane_number_and_does_not_shift_normal_panes() {
+        let mut ws = Workspace::test_new("test");
+        let root = ws.tabs[0].root_pane;
+        let root_number = ws.public_pane_number(root);
+        let (floating_pane, _) = ws.test_set_floating_terminal(true);
+
+        assert_eq!(ws.public_pane_number(floating_pane), None);
+        assert_eq!(ws.public_pane_number(root), root_number);
+        assert_eq!(ws.next_public_pane_number, 2);
+
+        let split = ws.test_split(Direction::Horizontal);
+
+        assert_eq!(ws.public_pane_number(floating_pane), None);
+        assert_eq!(ws.public_pane_number(root), Some(1));
+        assert_eq!(ws.public_pane_number(split), Some(2));
+    }
+
+    #[test]
     fn workspace_identity_follows_first_tab_root_pane_cwd() {
         let mut ws = Workspace::test_new("ignored");
         ws.custom_name = None;

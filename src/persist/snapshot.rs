@@ -707,6 +707,35 @@ mod tests {
     }
 
     #[test]
+    fn capture_omits_floating_terminal_state() {
+        let mut state = state_with_workspaces(&["one"]);
+        let baseline_json = serde_json::to_value(capture_from_state(&state)).unwrap();
+        let (floating_pane_id, floating_terminal_id) =
+            state.workspaces[0].test_set_floating_terminal(true);
+        state.terminals.insert(
+            floating_terminal_id.clone(),
+            crate::terminal::TerminalState::new(
+                floating_terminal_id.clone(),
+                "/tmp/floating".into(),
+            ),
+        );
+
+        let floating_json = serde_json::to_value(capture_from_state(&state)).unwrap();
+
+        assert_eq!(floating_json["workspaces"], baseline_json["workspaces"]);
+        let encoded = serde_json::to_string(&floating_json).unwrap();
+        assert!(!floating_json["workspaces"][0]
+            .as_object()
+            .unwrap()
+            .contains_key("floating_terminal"));
+        assert!(!floating_json["workspaces"][0]["tabs"][0]["panes"]
+            .as_object()
+            .unwrap()
+            .contains_key(&floating_pane_id.raw().to_string()));
+        assert!(!encoded.contains(&floating_terminal_id.to_string()));
+    }
+
+    #[test]
     fn old_pane_snapshot_with_embedded_history_is_ignored() {
         let json = serde_json::json!({
             "version": SNAPSHOT_VERSION,
