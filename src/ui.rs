@@ -94,7 +94,7 @@ pub(crate) use self::{
 use crate::app::state::{FloatingTerminalView, ViewLayout};
 use crate::app::{AppState, Mode};
 use crate::layout::PaneInfo;
-use crate::terminal::TerminalRuntimeRegistry;
+use crate::terminal::{TerminalRuntime, TerminalRuntimeRegistry};
 
 const COLLAPSED_WIDTH: u16 = 4; // num + space + dot + separator
 
@@ -533,6 +533,7 @@ fn render_floating_terminal(
 
     let show_cursor = app.mode == Mode::Terminal && !pane_is_scrolled_back(rt);
     rt.render(frame, view.inner_rect, show_cursor);
+    render_floating_terminal_cursor_marker(rt, frame, view, show_cursor);
     let info = PaneInfo {
         id: view.pane_id,
         rect: view.rect,
@@ -543,6 +544,24 @@ fn render_floating_terminal(
     render_pane_scrollbar(app, frame, &info, rt);
     render_copy_mode_line_jump_labels(app, frame, &info);
     render_copy_mode_cursor(app, frame, &info);
+}
+
+fn render_floating_terminal_cursor_marker(
+    rt: &TerminalRuntime,
+    frame: &mut Frame,
+    view: &crate::app::state::FloatingTerminalView,
+    show_cursor: bool,
+) {
+    let Some(cursor) = rt.cursor_state(view.inner_rect, show_cursor) else {
+        return;
+    };
+    if !cursor.visible {
+        return;
+    }
+    let Some(cell) = frame.buffer_mut().cell_mut((cursor.x, cursor.y)) else {
+        return;
+    };
+    cell.modifier.insert(Modifier::REVERSED);
 }
 
 fn render_notifications(app: &AppState, frame: &mut Frame, terminal_area: Rect) {
@@ -656,6 +675,46 @@ mod tests {
         terminal
             .backend_mut()
             .assert_cursor_position((focused.inner_rect.x + 4, focused.inner_rect.y));
+    }
+
+    #[tokio::test]
+    async fn visible_floating_terminal_cursor_wins_during_terminal_render() {
+        let mut app = crate::app::state::AppState::test_new();
+        let mut ws = Workspace::test_new("test");
+        let tiled_pane = ws.tabs[0].root_pane;
+        ws.insert_test_runtime(
+            tiled_pane,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(20, 5, b"tiled"),
+        );
+        let (_, terminal_id) = ws.test_set_floating_terminal(true);
+        app.workspaces = vec![ws];
+        app.active = Some(0);
+        app.selected = 0;
+        app.mode = Mode::Terminal;
+
+        let mut registry = TerminalRuntimeRegistry::new();
+        registry.insert(
+            terminal_id,
+            crate::terminal::TerminalRuntime::test_with_screen_bytes(20, 5, b"abc"),
+        );
+        compute_view_with_runtime_registry(&mut app, &registry, Rect::new(0, 0, 80, 20));
+        let floating = app.view.floating_terminal.clone().expect("floating view");
+
+        let backend = TestBackend::new(80, 20);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| render_with_runtime_registry(&app, &registry, frame))
+            .unwrap();
+
+        let cursor = (floating.inner_rect.x + 3, floating.inner_rect.y);
+        terminal.backend_mut().assert_cursor_position(cursor);
+        assert!(terminal
+            .backend()
+            .buffer()
+            .cell(cursor)
+            .expect("cursor cell")
+            .modifier
+            .contains(Modifier::REVERSED));
     }
 
     #[test]
