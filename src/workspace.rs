@@ -92,12 +92,6 @@ impl WorkspaceFloatingTerminal {
         self.pane_id
     }
 
-    // Used by later render/input tasks to access floating terminal pane state without public exposure.
-    #[allow(dead_code)]
-    pub fn pane(&self) -> &PaneState {
-        &self.pane
-    }
-
     pub fn terminal_id(&self) -> &TerminalId {
         &self.pane.attached_terminal_id
     }
@@ -328,16 +322,7 @@ impl Workspace {
             .map(WorkspaceFloatingTerminal::pane_id)
     }
 
-    // Used by later render/input tasks to resolve only the internal floating pane state.
-    #[allow(dead_code)]
-    pub fn floating_terminal_pane_state(&self, pane_id: PaneId) -> Option<&PaneState> {
-        self.floating_terminal
-            .as_ref()
-            .filter(|floating| floating.pane_id == pane_id)
-            .map(WorkspaceFloatingTerminal::pane)
-    }
-
-    // Used by later render/input tasks when visibility changes outside toggle path.
+    // Used by tests and internal visibility transitions outside the toggle path.
     #[allow(dead_code)]
     pub fn set_floating_terminal_visible(&mut self, visible: bool) {
         if let Some(floating) = &mut self.floating_terminal {
