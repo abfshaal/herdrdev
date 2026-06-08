@@ -510,6 +510,7 @@ pub(crate) enum NavigateAction {
     CopyMode,
     Zoom,
     EnterResizeMode,
+    ToggleFloatingTerminal,
     ToggleSidebar,
     CyclePaneNext,
     CyclePanePrevious,
@@ -617,6 +618,10 @@ fn action_for_key(
         (&kb.close_pane, NavigateAction::ClosePane),
         (&kb.zoom, NavigateAction::Zoom),
         (&kb.resize_mode, NavigateAction::EnterResizeMode),
+        (
+            &kb.toggle_floating_terminal,
+            NavigateAction::ToggleFloatingTerminal,
+        ),
         (&kb.toggle_sidebar, NavigateAction::ToggleSidebar),
         (&kb.reload_config, NavigateAction::ReloadConfig),
         (
@@ -819,6 +824,10 @@ pub(super) fn execute_navigate_action_in_context(
             leave_navigate_mode(state);
         }
         NavigateAction::EnterResizeMode => state.mode = Mode::Resize,
+        NavigateAction::ToggleFloatingTerminal => {
+            state.toggle_floating_terminal(terminal_runtimes);
+            leave_navigate_mode(state);
+        }
         NavigateAction::ToggleSidebar => {
             state.sidebar_collapsed = !state.sidebar_collapsed;
             leave_navigate_mode(state);
@@ -1013,6 +1022,19 @@ mod tests {
         );
 
         assert_eq!(state.mode, Mode::Navigator);
+    }
+
+    #[test]
+    fn prefix_f_maps_to_toggle_floating_terminal_action() {
+        let state = state_with_workspaces(&["test"]);
+
+        let action = action_for_key(
+            &state,
+            TerminalKey::new(KeyCode::Char('f'), KeyModifiers::empty()),
+            BindingDispatch::Prefix,
+        );
+
+        assert_eq!(action, Some(NavigateAction::ToggleFloatingTerminal));
     }
 
     #[test]
@@ -1807,6 +1829,116 @@ last_pane = "prefix+tab"
             .await;
 
         assert_eq!(app.state.mode, Mode::Terminal);
+    }
+
+    #[tokio::test]
+    async fn prefix_f_toggles_floating_terminal_and_visibility_survives_tab_switch_only_in_workspace(
+    ) {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            true,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        let (mut workspace, terminal, runtime) = Workspace::new(
+            std::env::current_dir().unwrap_or_else(|_| "/".into()),
+            24,
+            80,
+            app.state.pane_scrollback_limit_bytes,
+            app.state.host_terminal_theme,
+            crate::pane::PaneShellConfig::new(&app.state.default_shell, app.state.shell_mode),
+            app.event_tx.clone(),
+            app.render_notify.clone(),
+            app.render_dirty.clone(),
+        )
+        .expect("workspace should spawn");
+        let (_tab_idx, tab_terminal, tab_runtime) = workspace
+            .create_tab(
+                24,
+                80,
+                std::env::current_dir().unwrap_or_else(|_| "/".into()),
+                app.state.pane_scrollback_limit_bytes,
+                app.state.host_terminal_theme,
+                crate::pane::PaneShellConfig::new(&app.state.default_shell, app.state.shell_mode),
+            )
+            .expect("tab should spawn");
+        app.state.workspaces = vec![workspace, Workspace::test_new("other")];
+        app.terminal_runtimes.insert(terminal.id.clone(), runtime);
+        app.terminal_runtimes
+            .insert(tab_terminal.id.clone(), tab_runtime);
+        app.state.terminals.insert(terminal.id.clone(), terminal);
+        app.state
+            .terminals
+            .insert(tab_terminal.id.clone(), tab_terminal);
+        app.state.active = Some(0);
+        app.state.selected = 0;
+        app.state.mode = Mode::Terminal;
+
+        app.handle_key(TerminalKey::new(
+            app.state.prefix_code,
+            app.state.prefix_mods,
+        ))
+        .await;
+        app.handle_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::empty()))
+            .await;
+
+        let floating_id = app.state.workspaces[0]
+            .floating_terminal_id()
+            .expect("floating terminal created")
+            .clone();
+        assert!(app.state.workspaces[0]
+            .floating_terminal()
+            .unwrap()
+            .visible());
+        assert_eq!(app.state.mode, Mode::Terminal);
+
+        app.state.switch_tab(1);
+        assert_eq!(app.state.workspaces[0].active_tab, 1);
+        assert_eq!(
+            app.state.workspaces[0].floating_terminal_id(),
+            Some(&floating_id)
+        );
+        assert!(app.state.workspaces[0]
+            .floating_terminal()
+            .unwrap()
+            .visible());
+
+        app.state.switch_workspace(1);
+        assert!(app.state.workspaces[1].floating_terminal().is_none());
+        app.state.switch_workspace(0);
+        assert_eq!(
+            app.state.workspaces[0].floating_terminal_id(),
+            Some(&floating_id)
+        );
+        assert!(app.state.workspaces[0]
+            .floating_terminal()
+            .unwrap()
+            .visible());
+
+        app.handle_key(TerminalKey::new(
+            app.state.prefix_code,
+            app.state.prefix_mods,
+        ))
+        .await;
+        app.handle_key(TerminalKey::new(KeyCode::Char('f'), KeyModifiers::empty()))
+            .await;
+
+        assert_eq!(
+            app.state.workspaces[0].floating_terminal_id(),
+            Some(&floating_id)
+        );
+        assert!(!app.state.workspaces[0]
+            .floating_terminal()
+            .unwrap()
+            .visible());
+        assert_eq!(app.state.mode, Mode::Terminal);
+
+        let runtimes: Vec<_> = app.terminal_runtimes.drain().collect();
+        for (_terminal_id, runtime) in runtimes {
+            runtime.shutdown();
+        }
     }
 
     #[tokio::test]

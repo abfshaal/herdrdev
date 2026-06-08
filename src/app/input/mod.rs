@@ -394,8 +394,6 @@ impl App {
 
 // Note: split_pane needs runtime (event_tx for PTY spawn), so it lives on App
 impl AppState {
-    // Floating-terminal toggle is bound to input in a later implementation task.
-    #[allow(dead_code)]
     pub(crate) fn toggle_floating_terminal(
         &mut self,
         terminal_runtimes: &mut crate::terminal::TerminalRuntimeRegistry,

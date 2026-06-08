@@ -340,6 +340,8 @@ pub struct KeysConfig {
     pub zoom: BindingConfig,
     /// Enter resize mode. Default: "prefix+r"
     pub resize_mode: BindingConfig,
+    /// Toggle the active workspace floating terminal. Default: "prefix+f"
+    pub toggle_floating_terminal: BindingConfig,
     /// Toggle sidebar collapse. Default: "prefix+b"
     pub toggle_sidebar: BindingConfig,
     /// Optional indexed shortcuts expanded over number keys 1-9.
@@ -547,6 +549,7 @@ impl Default for KeysConfig {
             close_pane: BindingConfig::one("prefix+x"),
             zoom: BindingConfig::one("prefix+z"),
             resize_mode: BindingConfig::one("prefix+r"),
+            toggle_floating_terminal: BindingConfig::one("prefix+f"),
             toggle_sidebar: BindingConfig::one("prefix+b"),
             indexed: IndexedKeysConfig::default(),
             command: Vec::new(),
@@ -650,6 +653,15 @@ channel = "preview"
         let config: Config = toml::from_str(toml).unwrap();
         assert_eq!(config.update.channel, UpdateChannelConfig::Preview);
         assert_eq!(config.update.channel.as_str(), "preview");
+    }
+
+    #[test]
+    fn default_key_config_contains_floating_terminal_toggle() {
+        let default_config = Config::default();
+        assert_eq!(
+            default_config.keys.toggle_floating_terminal,
+            BindingConfig::one("prefix+f")
+        );
     }
 
     #[test]

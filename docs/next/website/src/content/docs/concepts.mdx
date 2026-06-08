@@ -23,6 +23,10 @@ A pane is a real terminal. Herdr renders the terminal output, sends input back t
 
 Panes can be split right or down. They can be renamed manually, read from the CLI, sent input, and closed.
 
+## Floating terminal
+
+Each workspace can have one floating terminal for scratch commands shared across all tabs in that workspace. Press `prefix+f` to show or hide it. Hiding keeps the terminal process running until the workspace closes, but floating terminals are not restored after restart and do not appear in pane, agent, CLI, or socket API lists.
+
 ## Agent
 
 An agent is a process Herdr recognizes inside a pane. Herdr detects agents from foreground processes, screen heuristics, and optional integrations.

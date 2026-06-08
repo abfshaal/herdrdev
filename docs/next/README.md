@@ -227,6 +227,7 @@ Press `ctrl+b` to enter prefix mode. Default actions are prefix-first and tmux-l
 | `prefix+h/j/k/l` | focus pane |
 | `prefix+v` / `prefix+minus` | split pane |
 | `prefix+x` | close pane |
+| `prefix+f` | toggle floating terminal |
 | `prefix+b` | toggle sidebar |
 | `prefix+z` | zoom pane |
 | `prefix+r` | resize mode |

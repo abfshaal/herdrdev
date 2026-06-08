@@ -1312,6 +1312,9 @@ mod tests {
             .any(|(key, label)| key == "unset" && label.as_ref() == "switch workspace 1-9"));
         assert!(panes
             .iter()
+            .any(|(key, label)| key == "prefix+f" && label.as_ref() == "floating terminal"));
+        assert!(panes
+            .iter()
             .any(|(key, label)| key == "prefix+h" && label.as_ref() == "focus pane left"));
         assert!(panes
             .iter()

@@ -303,6 +303,7 @@ pub struct Keybinds {
     pub close_pane: ActionKeybinds,
     pub zoom: ActionKeybinds,
     pub resize_mode: ActionKeybinds,
+    pub toggle_floating_terminal: ActionKeybinds,
     pub toggle_sidebar: ActionKeybinds,
     pub custom_commands: Vec<CustomCommandKeybind>,
 }
@@ -489,6 +490,10 @@ impl Config {
             close_pane: action!("keys.close_pane", &self.keys.close_pane),
             zoom: action!("keys.zoom", &self.keys.zoom),
             resize_mode: action!("keys.resize_mode", &self.keys.resize_mode),
+            toggle_floating_terminal: action!(
+                "keys.toggle_floating_terminal",
+                &self.keys.toggle_floating_terminal
+            ),
             toggle_sidebar: action!("keys.toggle_sidebar", &self.keys.toggle_sidebar),
             custom_commands: Vec::new(),
         };
@@ -1314,6 +1319,18 @@ next_tab = "prefix+n"
     }
 
     #[test]
+    fn floating_terminal_defaults_to_prefix_f() {
+        let kb = Config::default().keybinds();
+        assert_eq!(
+            binding_triggers(&kb.toggle_floating_terminal),
+            vec![BindingTrigger::Prefix((
+                KeyCode::Char('f'),
+                KeyModifiers::empty()
+            ))]
+        );
+    }
+
+    #[test]
     fn dedicated_picker_keys_use_requested_defaults() {
         let kb = Config::default().keybinds();
         assert_eq!(
@@ -1612,7 +1629,7 @@ navigate_workspace_up = ["esc", "alt+esc", "enter", "1", "tab", "shift+tab", "le
 navigate_workspace_down = ["n", "f"]
 
 [[keys.command]]
-key = "prefix+f"
+key = "prefix+shift+f"
 command = "echo hi"
 "#,
         )
@@ -1632,6 +1649,27 @@ command = "echo hi"
         assert!(!diagnostics.iter().any(|diag| {
             diag.contains("disabled keys.navigate_workspace_down")
                 && (diag.contains("keys.next_tab") || diag.contains("keys.command"))
+        }));
+    }
+
+    #[test]
+    fn custom_command_prefix_f_conflicts_with_default_floating_terminal_toggle() {
+        let config: Config = toml::from_str(
+            r#"
+[[keys.command]]
+key = "prefix+f"
+command = "echo hi"
+"#,
+        )
+        .unwrap();
+        let keybinds = config.keybinds();
+        let diagnostics = config.collect_diagnostics();
+
+        assert!(!keybinds.toggle_floating_terminal.bindings.is_empty());
+        assert!(keybinds.custom_commands.is_empty());
+        assert!(diagnostics.iter().any(|diag| {
+            diag.contains("kept keys.toggle_floating_terminal")
+                && diag.contains("disabled keys.command[0].key")
         }));
     }
 
