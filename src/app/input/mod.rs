@@ -386,6 +386,69 @@ impl App {
 
 // Note: split_pane needs runtime (event_tx for PTY spawn), so it lives on App
 impl AppState {
+    // Floating-terminal toggle is bound to input in a later implementation task.
+    #[allow(dead_code)]
+    pub(crate) fn toggle_floating_terminal(
+        &mut self,
+        terminal_runtimes: &mut crate::terminal::TerminalRuntimeRegistry,
+    ) {
+        self.selection = None;
+        self.selection_autoscroll = None;
+        self.mode = Mode::Terminal;
+
+        let Some(ws_idx) = self.active else {
+            return;
+        };
+
+        let (rows, cols) = self.estimate_pane_size();
+        let rows = rows.max(4);
+        let cols = cols.max(10);
+        let cwd = self
+            .workspaces
+            .get(ws_idx)
+            .and_then(|ws| ws.resolved_identity_cwd_from(&self.terminals, terminal_runtimes))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| "/".into()));
+
+        let Some(ws) = self.workspaces.get_mut(ws_idx) else {
+            return;
+        };
+        if let Some(floating) = ws.floating_terminal_mut() {
+            let visible = !floating.visible();
+            floating.set_visible(visible);
+            if visible {
+                tracing::info!(workspace_id = %ws.id, "showed floating terminal");
+            } else {
+                tracing::info!(workspace_id = %ws.id, "hid floating terminal");
+            }
+            return;
+        }
+
+        match ws.create_floating_terminal(
+            rows,
+            cols,
+            cwd,
+            self.pane_scrollback_limit_bytes,
+            self.host_terminal_theme,
+            crate::pane::PaneShellConfig::new(&self.default_shell, self.shell_mode),
+        ) {
+            Ok((terminal, runtime)) => {
+                let terminal_id = terminal.id.clone();
+                terminal_runtimes.insert(terminal_id.clone(), runtime);
+                self.terminals.insert(terminal_id, terminal);
+                tracing::info!(workspace_id = %ws.id, "created floating terminal");
+                tracing::info!(workspace_id = %ws.id, "showed floating terminal");
+            }
+            Err(err) => {
+                self.toast = Some(crate::app::state::ToastNotification {
+                    kind: crate::app::state::ToastKind::NeedsAttention,
+                    title: "floating terminal failed".to_string(),
+                    context: err.to_string(),
+                    target: None,
+                });
+            }
+        }
+    }
+
     pub(crate) fn split_pane(
         &mut self,
         terminal_runtimes: &mut crate::terminal::TerminalRuntimeRegistry,
@@ -535,4 +598,212 @@ fn wait_for_file(path: &std::path::Path) -> String {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     panic!("timed out waiting for {}", path.display());
+}
+
+#[cfg(test)]
+mod floating_terminal_tests {
+    use super::*;
+
+    fn shell_path() -> String {
+        std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())
+    }
+
+    fn state_for_floating_test(
+        names: &[&str],
+    ) -> (AppState, crate::terminal::TerminalRuntimeRegistry) {
+        let mut state = state_with_workspaces(names);
+        state.default_shell = shell_path();
+        state.mode = Mode::Terminal;
+        state.session_dirty = false;
+        state.view.pane_infos = vec![crate::layout::PaneInfo {
+            id: state.workspaces[0].tabs[0].root_pane,
+            rect: ratatui::layout::Rect::new(0, 0, 100, 30),
+            inner_rect: ratatui::layout::Rect::new(1, 1, 98, 28),
+            scrollbar_rect: None,
+            is_focused: true,
+        }];
+        (state, crate::terminal::TerminalRuntimeRegistry::new())
+    }
+
+    fn insert_root_terminal(state: &mut AppState, ws_idx: usize, cwd: std::path::PathBuf) {
+        let root = state.workspaces[ws_idx].tabs[0].root_pane;
+        let terminal_id = state.workspaces[ws_idx].tabs[0]
+            .terminal_id(root)
+            .expect("root pane has terminal")
+            .clone();
+        state.terminals.insert(
+            terminal_id.clone(),
+            crate::terminal::TerminalState::new(terminal_id, cwd),
+        );
+    }
+
+    #[tokio::test]
+    async fn toggle_creates_internal_floating_terminal_without_touching_tiled_layout() {
+        let (mut state, mut terminal_runtimes) = state_for_floating_test(&["one"]);
+        let ws_idx = state.active.unwrap();
+        let active_tab = state.workspaces[ws_idx].active_tab;
+        let root_pane = state.workspaces[ws_idx].tabs[active_tab].root_pane;
+        let pane_count = state.workspaces[ws_idx].tabs[active_tab]
+            .layout
+            .pane_count();
+        let tab_panes_len = state.workspaces[ws_idx].tabs[active_tab].panes.len();
+        let public_numbers_len = state.workspaces[ws_idx].public_pane_numbers.len();
+
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+
+        let ws = &state.workspaces[ws_idx];
+        let floating = ws.floating_terminal().expect("floating terminal created");
+        assert!(floating.visible());
+        assert!(terminal_runtimes.get(floating.terminal_id()).is_some());
+        assert!(state.terminals.contains_key(floating.terminal_id()));
+        assert_eq!(ws.active_tab, active_tab);
+        assert_eq!(ws.tabs[active_tab].root_pane, root_pane);
+        assert_eq!(ws.tabs[active_tab].layout.pane_count(), pane_count);
+        assert_eq!(ws.tabs[active_tab].panes.len(), tab_panes_len);
+        assert!(!ws.tabs[active_tab].panes.contains_key(&floating.pane_id()));
+        assert_eq!(ws.public_pane_numbers.len(), public_numbers_len);
+        assert_eq!(ws.public_pane_number(floating.pane_id()), None);
+        assert!(!state.session_dirty);
+    }
+
+    #[tokio::test]
+    async fn repeated_toggles_reuse_same_terminal_runtime() {
+        let (mut state, mut terminal_runtimes) = state_for_floating_test(&["one"]);
+
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+        let first_terminal_id = state.workspaces[0]
+            .floating_terminal_id()
+            .expect("floating terminal id")
+            .clone();
+        let first_pane_id = state.workspaces[0]
+            .floating_terminal_pane_id()
+            .expect("floating pane id");
+        assert_eq!(terminal_runtimes.len(), 1);
+
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+        assert!(!state.workspaces[0].floating_terminal().unwrap().visible());
+        assert_eq!(
+            state.workspaces[0].floating_terminal_id(),
+            Some(&first_terminal_id)
+        );
+        assert_eq!(
+            state.workspaces[0].floating_terminal_pane_id(),
+            Some(first_pane_id)
+        );
+        assert_eq!(terminal_runtimes.len(), 1);
+
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+        assert!(state.workspaces[0].floating_terminal().unwrap().visible());
+        assert_eq!(
+            state.workspaces[0].floating_terminal_id(),
+            Some(&first_terminal_id)
+        );
+        assert_eq!(
+            state.workspaces[0].floating_terminal_pane_id(),
+            Some(first_pane_id)
+        );
+        assert_eq!(terminal_runtimes.len(), 1);
+        assert!(!state.session_dirty);
+    }
+
+    #[tokio::test]
+    async fn toggle_show_and_hide_clear_selection_and_keep_active_layout() {
+        let (mut state, mut terminal_runtimes) = state_for_floating_test(&["one"]);
+        let ws_idx = state.active.unwrap();
+        let active_tab = state.workspaces[ws_idx].active_tab;
+        let focused = state.workspaces[ws_idx].tabs[active_tab].layout.focused();
+        let pane_count = state.workspaces[ws_idx].tabs[active_tab]
+            .layout
+            .pane_count();
+
+        state.mode = Mode::Navigate;
+        state.selection = Some(crate::selection::Selection::anchor(focused, 0, 0, None));
+        state.selection_autoscroll = Some(crate::app::state::SelectionAutoscroll {
+            direction: crate::app::state::SelectionAutoscrollDirection::Down,
+            last_mouse_screen_col: 1,
+            last_mouse_screen_row: 1,
+            inner_rect: ratatui::layout::Rect::new(0, 0, 10, 10),
+        });
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+        assert_eq!(state.mode, Mode::Terminal);
+        assert!(state.selection.is_none());
+        assert!(state.selection_autoscroll.is_none());
+
+        state.selection = Some(crate::selection::Selection::anchor(focused, 0, 0, None));
+        state.selection_autoscroll = Some(crate::app::state::SelectionAutoscroll {
+            direction: crate::app::state::SelectionAutoscrollDirection::Up,
+            last_mouse_screen_col: 1,
+            last_mouse_screen_row: 1,
+            inner_rect: ratatui::layout::Rect::new(0, 0, 10, 10),
+        });
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+
+        let ws = &state.workspaces[ws_idx];
+        assert_eq!(state.mode, Mode::Terminal);
+        assert!(state.selection.is_none());
+        assert!(state.selection_autoscroll.is_none());
+        assert_eq!(ws.active_tab, active_tab);
+        assert_eq!(ws.tabs[active_tab].layout.focused(), focused);
+        assert_eq!(ws.tabs[active_tab].layout.pane_count(), pane_count);
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_state_is_scoped_per_workspace() {
+        let (mut state, mut terminal_runtimes) = state_for_floating_test(&["one", "two"]);
+
+        state.active = Some(0);
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+        let workspace_a_terminal = state.workspaces[0]
+            .floating_terminal_id()
+            .expect("workspace a floating terminal")
+            .clone();
+        assert!(state.workspaces[0].floating_terminal().unwrap().visible());
+        assert!(state.workspaces[1].floating_terminal().is_none());
+
+        state.active = Some(1);
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+        let workspace_b_terminal = state.workspaces[1]
+            .floating_terminal_id()
+            .expect("workspace b floating terminal")
+            .clone();
+        assert_ne!(workspace_a_terminal, workspace_b_terminal);
+        assert!(state.workspaces[0].floating_terminal().unwrap().visible());
+        assert!(state.workspaces[1].floating_terminal().unwrap().visible());
+        assert_eq!(terminal_runtimes.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn floating_terminal_starts_in_workspace_identity_cwd() {
+        let (mut state, mut terminal_runtimes) = state_for_floating_test(&["one"]);
+        let cwd = unique_temp_path("floating-cwd");
+        std::fs::create_dir_all(&cwd).expect("create temp cwd");
+        insert_root_terminal(&mut state, 0, cwd.clone());
+
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+
+        let floating_terminal_id = state.workspaces[0]
+            .floating_terminal_id()
+            .expect("floating terminal id")
+            .clone();
+        assert_eq!(state.terminals[&floating_terminal_id].cwd, cwd);
+    }
+
+    #[test]
+    fn floating_terminal_spawn_failure_leaves_no_partial_state_or_dirty_session() {
+        let (mut state, mut terminal_runtimes) = state_for_floating_test(&["one"]);
+        state.default_shell = unique_temp_path("missing-shell").display().to_string();
+        let terminal_count = state.terminals.len();
+        let runtime_count = terminal_runtimes.len();
+
+        state.toggle_floating_terminal(&mut terminal_runtimes);
+
+        assert!(state.workspaces[0].floating_terminal().is_none());
+        assert_eq!(state.terminals.len(), terminal_count);
+        assert_eq!(terminal_runtimes.len(), runtime_count);
+        assert!(!state.session_dirty);
+        let toast = state.toast.expect("spawn failure toast");
+        assert_eq!(toast.kind, crate::app::state::ToastKind::NeedsAttention);
+        assert_eq!(toast.title, "floating terminal failed");
+        assert!(toast.target.is_none());
+    }
 }

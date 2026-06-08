@@ -81,6 +81,38 @@ pub(crate) fn generate_workspace_id() -> String {
     format!("w{micros:x}{counter:x}")
 }
 
+// Floating-terminal state is introduced before later tasks wire render/input/lifecycle users.
+#[allow(dead_code)]
+pub struct WorkspaceFloatingTerminal {
+    pane_id: PaneId,
+    pane: PaneState,
+    visible: bool,
+}
+
+// Floating-terminal accessors are consumed incrementally by later implementation tasks.
+#[allow(dead_code)]
+impl WorkspaceFloatingTerminal {
+    pub fn pane_id(&self) -> PaneId {
+        self.pane_id
+    }
+
+    pub fn pane(&self) -> &PaneState {
+        &self.pane
+    }
+
+    pub fn terminal_id(&self) -> &TerminalId {
+        &self.pane.attached_terminal_id
+    }
+
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+
+    pub(crate) fn set_visible(&mut self, visible: bool) {
+        self.visible = visible;
+    }
+}
+
 /// A named workspace containing tabs.
 pub struct Workspace {
     /// Stable public workspace identity, independent of display order.
@@ -103,6 +135,9 @@ pub struct Workspace {
     pub(crate) next_public_pane_number: usize,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
+    // Floating terminal becomes reachable from input/render/lifecycle tasks after Task 1.
+    #[allow(dead_code)]
+    pub(crate) floating_terminal: Option<WorkspaceFloatingTerminal>,
     #[cfg(test)]
     pub(crate) test_runtimes: HashMap<PaneId, TerminalRuntime>,
 }
@@ -229,6 +264,7 @@ impl Workspace {
                 next_public_pane_number: 2,
                 tabs: vec![tab],
                 active_tab: 0,
+                floating_terminal: None,
                 #[cfg(test)]
                 test_runtimes: HashMap::new(),
             },
@@ -263,7 +299,101 @@ impl Workspace {
             }
         }
     }
+}
 
+// Floating-terminal workspace methods are consumed incrementally by later implementation tasks.
+#[allow(dead_code)]
+impl Workspace {
+    pub fn floating_terminal(&self) -> Option<&WorkspaceFloatingTerminal> {
+        self.floating_terminal.as_ref()
+    }
+
+    pub fn floating_terminal_mut(&mut self) -> Option<&mut WorkspaceFloatingTerminal> {
+        self.floating_terminal.as_mut()
+    }
+
+    pub fn visible_floating_terminal(&self) -> Option<&WorkspaceFloatingTerminal> {
+        self.floating_terminal
+            .as_ref()
+            .filter(|floating| floating.visible)
+    }
+
+    pub fn floating_terminal_id(&self) -> Option<&TerminalId> {
+        self.floating_terminal
+            .as_ref()
+            .map(WorkspaceFloatingTerminal::terminal_id)
+    }
+
+    pub fn floating_terminal_pane_id(&self) -> Option<PaneId> {
+        self.floating_terminal
+            .as_ref()
+            .map(WorkspaceFloatingTerminal::pane_id)
+    }
+
+    pub fn floating_terminal_pane_state(&self, pane_id: PaneId) -> Option<&PaneState> {
+        self.floating_terminal
+            .as_ref()
+            .filter(|floating| floating.pane_id == pane_id)
+            .map(WorkspaceFloatingTerminal::pane)
+    }
+
+    pub fn set_floating_terminal_visible(&mut self, visible: bool) {
+        if let Some(floating) = &mut self.floating_terminal {
+            floating.visible = visible;
+        }
+    }
+
+    pub fn take_floating_terminal(&mut self) -> Option<WorkspaceFloatingTerminal> {
+        self.floating_terminal.take()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_floating_terminal(
+        &mut self,
+        rows: u16,
+        cols: u16,
+        cwd: PathBuf,
+        scrollback_limit_bytes: usize,
+        host_terminal_theme: crate::terminal_theme::TerminalTheme,
+        shell_config: crate::pane::PaneShellConfig<'_>,
+    ) -> std::io::Result<(TerminalState, TerminalRuntime)> {
+        let events = self
+            .active_tab()
+            .map(|tab| tab.events.clone())
+            .expect("workspace must always have at least one tab");
+        let render_notify = self
+            .active_tab()
+            .map(|tab| tab.render_notify.clone())
+            .expect("workspace must always have at least one tab");
+        let render_dirty = self
+            .active_tab()
+            .map(|tab| tab.render_dirty.clone())
+            .expect("workspace must always have at least one tab");
+        let pane_id = PaneId::alloc();
+        let runtime = TerminalRuntime::spawn(
+            pane_id,
+            rows,
+            cols,
+            cwd.clone(),
+            scrollback_limit_bytes,
+            host_terminal_theme,
+            shell_config,
+            events,
+            render_notify,
+            render_dirty,
+        )?;
+        let terminal_id = TerminalId::alloc();
+        let terminal = TerminalState::new(terminal_id.clone(), cwd);
+        self.floating_terminal = Some(WorkspaceFloatingTerminal {
+            pane_id,
+            pane: PaneState::new(terminal_id),
+            visible: true,
+        });
+        Ok((terminal, runtime))
+    }
+}
+
+impl Workspace {
     pub fn create_tab(
         &mut self,
         rows: u16,
@@ -757,6 +887,7 @@ impl Workspace {
             next_public_pane_number: 2,
             tabs: vec![tab],
             active_tab: 0,
+            floating_terminal: None,
             test_runtimes: HashMap::new(),
         }
     }
@@ -802,6 +933,16 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_workspace_starts_without_floating_terminal() {
+        let ws = Workspace::test_new("test");
+
+        assert!(ws.floating_terminal().is_none());
+        assert!(ws.visible_floating_terminal().is_none());
+        assert!(ws.floating_terminal_id().is_none());
+        assert!(ws.floating_terminal_pane_id().is_none());
+    }
 
     #[test]
     fn workspace_identity_follows_first_tab_root_pane_cwd() {

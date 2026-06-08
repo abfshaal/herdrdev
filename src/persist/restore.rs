@@ -334,6 +334,7 @@ fn restore_workspace(
             next_public_pane_number,
             active_tab: snap.active_tab.min(tabs.len().saturating_sub(1)),
             tabs,
+            floating_terminal: None,
             #[cfg(test)]
             test_runtimes: HashMap::new(),
         })
